@@ -15,8 +15,6 @@ The packager works, and the emulator core plays `.hive` packs (zstd data, FLAC a
 
 - [x] Container format spec, draft: [SPEC.md](SPEC.md)
 - [x] `beehive` packager, command-line tool (in [packager/](packager/))
-  - todo: write LOOPSTART tags into FLAC files (Vorbis already has them)
-  - todo: spill encoded tracks to disk instead of RAM for huge archival packs
 - [x] snes9x libretro core fork that reads `.hive` files (all 5 milestones done; 60 fps on an RK3326 handheld): [plan](docs/CORE_PLAN.md), fork at [moroboshi69/snes9x-beehive](https://github.com/moroboshi69/snes9x-beehive) (branch `beehive`)
 - [x] Desktop app for the packager, for many games at once (in [gui/](gui/))
 
@@ -31,6 +29,10 @@ cargo build --release -p beehive
 ```
 
 `pack` always verifies the new file before keeping it.
+
+While packing, encoded tracks wait on disk in a `Game.hive.tracks` folder next to the output,
+so memory use no longer grows with the size of the pack (an archival F-Zero pack went from
+3.2 GB to 0.6 GB). The folder is removed when packing ends, whether it worked, failed or was cancelled.
 
 Presets: `handheld` (Vorbis q4), `balanced` (Vorbis q6), `archival` (FLAC).
 

@@ -78,6 +78,7 @@ fn cancel_stops_and_leaves_nothing() {
     assert!(err.downcast_ref::<Cancelled>().is_some(), "error is Cancelled, got: {err:#}");
     assert!(!out.exists(), "no output");
     assert!(!out.with_extension("hive.partial").exists(), "no partial file left");
+    assert!(!beehive::pack::track_dir(&out).exists(), "no track folder left");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -119,5 +120,68 @@ fn finds_each_game_by_its_msu() {
     let beta = MsuFolder::open(&dir.join("Beta Quest.msu")).unwrap();
     assert_eq!((beta.base_name.as_str(), beta.tracks.len()), ("Beta Quest", 3));
     assert!(MsuFolder::open(&dir).is_err());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn flac_tracks_carry_loop_tags() {
+    let dir = scratch("flac-tags");
+    let game = dir.join("game");
+    beehive::testpack::generate(&game).unwrap();
+    let out = dir.join("out.hive");
+    let opts = PackOptions { preset: Preset::Archival, ..options() };
+    pack_with(&game, &out, &opts, &|_| {}, &AtomicBool::new(false)).unwrap();
+
+    let (mut zip, manifest) = beehive::verify::open(&out).unwrap();
+    for t in &manifest.tracks {
+        let bytes = beehive::verify::read_entry(&mut zip, &t.path).unwrap();
+        let reader = claxon::FlacReader::new(std::io::Cursor::new(bytes)).unwrap();
+        let tag = |key: &str| reader.get_tag(key).next().map(str::to_owned);
+        assert_eq!(tag("LOOPSTART"), Some(t.loop_start.to_string()), "track {} LOOPSTART", t.number);
+        assert_eq!(tag("LOOPLENGTH"), Some((t.samples - t.loop_start).to_string()), "track {} LOOPLENGTH", t.number);
+    }
+    // Track 1 of the test game loops from 1 s into its 6 s.
+    let t1 = manifest.tracks.iter().find(|t| t.number == 1).unwrap();
+    assert_eq!((t1.loop_start, t1.samples), (44_100, 264_600));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn encoded_tracks_wait_on_disk_and_are_cleaned_up() {
+    let dir = scratch("spill");
+    let game = dir.join("game");
+    beehive::testpack::generate(&game).unwrap();
+    let out = dir.join("out.hive");
+    let tracks = beehive::pack::track_dir(&out);
+    let seen = Mutex::new(None);
+
+    // When writing starts, every encoded track is a file in the track folder.
+    pack_with(
+        &game,
+        &out,
+        &options(),
+        &|p| {
+            if let Progress::Writing = p {
+                let mut names: Vec<String> = std::fs::read_dir(&tracks)
+                    .map(|d| d.map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect())
+                    .unwrap_or_default();
+                names.sort();
+                *seen.lock().unwrap() = Some(names);
+            }
+        },
+        &AtomicBool::new(false),
+    )
+    .unwrap();
+    assert_eq!(seen.into_inner().unwrap().unwrap(), ["1.ogg", "2.ogg", "4.ogg", "7.ogg"]);
+    assert!(!tracks.exists(), "track folder removed after packing");
+
+    // A pack that fails part-way leaves no track folder either.
+    let mut bad = std::fs::read(game.join("beehive-test-4.pcm")).unwrap();
+    bad[..4].copy_from_slice(b"XXXX");
+    std::fs::write(game.join("beehive-test-4.pcm"), bad).unwrap();
+    let bad_out = dir.join("bad.hive");
+    assert!(pack_with(&game, &bad_out, &options(), &|_| {}, &AtomicBool::new(false)).is_err());
+    assert!(!beehive::pack::track_dir(&bad_out).exists(), "track folder removed after a failure");
+    assert!(!bad_out.exists());
     std::fs::remove_dir_all(&dir).unwrap();
 }

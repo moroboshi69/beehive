@@ -88,9 +88,36 @@ impl std::fmt::Display for Cancelled {
 
 impl std::error::Error for Cancelled {}
 
+/// A track encoded and waiting on disk to go into the pack.
 struct EncodedTrack {
     entry: TrackEntry,
-    bytes: Vec<u8>,
+    file: PathBuf,
+    len: u64,
+}
+
+/// Where encoded tracks wait until the pack is written: a folder next to the output
+/// (`Game.hive.tracks`), so a big archival pack doesn't have to fit in memory. It goes
+/// away when this is dropped, whether packing worked, failed or was cancelled.
+struct TrackDir(PathBuf);
+
+impl TrackDir {
+    fn create(output: &Path) -> Result<Self> {
+        let dir = track_dir(output);
+        let _ = std::fs::remove_dir_all(&dir); // left over from a crash
+        std::fs::create_dir_all(&dir).with_context(|| format!("can't create {}", dir.display()))?;
+        Ok(TrackDir(dir))
+    }
+}
+
+impl Drop for TrackDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The folder where encoded tracks for `output` wait while it's being packed.
+pub fn track_dir(output: &Path) -> PathBuf {
+    output.with_extension("hive.tracks")
 }
 
 /// Packs a folder, printing progress to stderr (the command-line tool's output).
@@ -206,8 +233,8 @@ fn pack_inner(
         None => None,
     };
 
-    // Tracks: encode in parallel. Results are kept in memory until written.
-    // TODO: spill to temp files so very large archival packs don't need lots of RAM.
+    // Tracks: encode in parallel, each straight to its own file in the track folder.
+    let tracks_dir = TrackDir::create(output)?;
     let codec = opts.audio.unwrap_or_else(|| opts.preset.codec());
     let quality = opts.preset.vorbis_quality();
     let total = folder.tracks.len();
@@ -237,13 +264,16 @@ fn pack_inner(
                 });
                 track.loop_start = 0;
             }
-            let bytes = audio::encode(&track, track_codec, quality, *number as i32)
+            let file = tracks_dir.0.join(format!("{number}.{}", track_codec.extension()));
+            let len = audio::encode_to_file(&track, track_codec, quality, *number as i32, &file)
                 .with_context(|| format!("encoding track {number}"))?;
             let source_len = std::fs::metadata(path)?.len();
+            let audio_sha1 = Some(audio_sha1(track.samples.iter().copied()));
+            drop(track.samples);
             progress(Progress::Track {
                 number: *number,
                 source_bytes: source_len,
-                packed_bytes: bytes.len() as u64,
+                packed_bytes: len,
                 codec: track_codec.extension().to_string(),
                 done: done.fetch_add(1, Ordering::Relaxed) + 1,
                 total,
@@ -255,9 +285,10 @@ fn pack_inner(
                     codec: track_codec,
                     samples: frames,
                     loop_start: track.loop_start,
-                    audio_sha1: Some(audio_sha1(track.samples.iter().copied())),
+                    audio_sha1,
                 },
-                bytes,
+                file,
+                len,
             })
         })
         .collect::<Result<_>>()?;
@@ -316,8 +347,13 @@ fn pack_inner(
         }
 
         for t in &encoded {
-            zip.start_file(&t.entry.path, stored(t.bytes.len() as u64 >= LARGE))?;
-            zip.write_all(&t.bytes)?;
+            check(cancel)?;
+            zip.start_file(&t.entry.path, stored(t.len >= LARGE))?;
+            let copied = std::io::copy(&mut File::open(&t.file)?, &mut zip)?;
+            if copied != t.len {
+                anyhow::bail!("track {} changed size on disk while packing", t.entry.number);
+            }
+            std::fs::remove_file(&t.file)?;
         }
         zip.finish()?.flush()?;
     }
