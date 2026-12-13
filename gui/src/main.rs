@@ -1,13 +1,16 @@
-//! Beehive desktop app: a queue of MSU-1, MSU-MD, Sega CD and PC Engine CD games, gathered from any
-//! number of folders and game files, each packed into its own `.hive` in a destination
-//! folder. All the work is the `beehive` library; this file only connects it to the window
-//! (ui/), which keeps the queue and the history of packed games.
+//! Beehive desktop app: a player for `.hive` files (their music, contents and check), a
+//! library of them, and a queue of MSU-1, MSU-MD, Sega CD and PC Engine CD games to
+//! compress, each into its own `.hive`. All the work is the `beehive` library; this file
+//! only connects it to the window (ui/), which keeps the queue, playlists and settings.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod art;
+mod device;
+
 use beehive::discgame::DiscGame;
-use beehive::game::{find_games, Game};
-use beehive::manifest::{DataCodec, System};
+use beehive::game::{find_games, open_any_file, Game};
+use beehive::manifest::{DataCodec, Manifest, System, TocTrackType};
 use beehive::msu::MsuFolder;
 use beehive::pack::{Cancelled, PackOptions, Preset, Progress};
 use serde::Serialize;
@@ -16,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 /// Bytes per second of music for each quality step. Handheld, Balanced and Lossless were
 /// measured on F-Zero (BS) MSU-1 (53 minutes of music); the others are scaled from Sonic
@@ -41,7 +44,23 @@ const DISC_DATA_RATIO: f64 = 0.6;
 struct AppState {
     /// Every game added and not removed, by id. Ids are never reused.
     games: Mutex<Queue>,
-    cancel: Arc<AtomicBool>,
+    /// Stop flags of the games being compressed, by id.
+    cancels: Mutex<HashMap<usize, Arc<AtomicBool>>>,
+    /// Stop flag of the measuring under way, if any.
+    measure_cancel: Mutex<Arc<AtomicBool>>,
+    /// Keeps the computer from sleeping while games are compressed.
+    awake: Mutex<Option<keepawake::KeepAwake>>,
+    /// What the library last read of each `.hive`, by path (kept in the cache folder), so
+    /// a rescan only opens files that changed.
+    library: Mutex<Option<HashMap<String, LibraryEntry>>>,
+    /// Stop flag of a copy to a device.
+    send_cancel: Arc<AtomicBool>,
+    /// `.hive` files the system asked the app to open (Finder, Explorer, the command line)
+    /// that the window hasn't taken yet.
+    opened: Mutex<Vec<String>>,
+    /// Tracks the player has open, by id.
+    streams: Mutex<HashMap<u32, Arc<Mutex<beehive::hive::TrackStream>>>>,
+    next_stream: std::sync::atomic::AtomicU32,
 }
 
 #[derive(Default)]
@@ -72,6 +91,46 @@ struct GameInfo {
     no_flac: bool,
     /// Estimated pack size at each quality step, by the step's name ("smallest" ...).
     estimates: BTreeMap<Preset, u64>,
+    /// The part of every estimate that isn't music (ROM, data).
+    fixed_estimate: u64,
+    /// What estimates are worked out from (the window redoes them after measuring):
+    /// estimate = stored_bytes + data_bytes × data_ratio + audio_seconds × audio_rates[step].
+    /// Bytes per second of music at each step (Lossless is High for games without FLAC).
+    audio_rates: BTreeMap<Preset, f64>,
+    /// Bytes stored as they are (an SNES or MSU-MD ROM).
+    stored_bytes: u64,
+    /// The share of `data_bytes` expected to be left after zstd.
+    data_ratio: f64,
+    /// The music tracks.
+    track_list: Vec<TrackInfo>,
+    /// The game's files, for the queue's details.
+    files: Vec<FileInfo>,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct FileInfo {
+    name: String,
+    /// What the file is: "ROM", "MSU-1 data", "Track 3", "CD image", ...
+    kind: String,
+    bytes: u64,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct TrackInfo {
+    number: u16,
+    seconds: f64,
+    /// Bytes in the original (the `.pcm` file, or the track's sectors on the disc).
+    bytes: u64,
+}
+
+fn file_info(p: &Path, kind: impl Into<String>) -> FileInfo {
+    FileInfo {
+        name: p.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+        kind: kind.into(),
+        bytes: size(p),
+    }
 }
 
 #[derive(Serialize, Clone)]
@@ -96,14 +155,12 @@ fn size(p: &Path) -> u64 {
     std::fs::metadata(p).map(|m| m.len()).unwrap_or(0)
 }
 
+fn audio_rates(no_flac: bool) -> BTreeMap<Preset, f64> {
+    Preset::ALL.into_iter().map(|p| (p, audio_rate(if no_flac { p.without_flac() } else { p }))).collect()
+}
+
 fn estimates(fixed: f64, audio_seconds: f64, no_flac: bool) -> BTreeMap<Preset, u64> {
-    Preset::ALL
-        .into_iter()
-        .map(|p| {
-            let used = if no_flac { p.without_flac() } else { p };
-            (p, (fixed + audio_seconds * audio_rate(used)) as u64)
-        })
-        .collect()
+    audio_rates(no_flac).into_iter().map(|(p, rate)| (p, (fixed + audio_seconds * rate) as u64)).collect()
 }
 
 fn describe(id: usize, g: &Game) -> GameInfo {
@@ -120,11 +177,12 @@ fn folder_of(p: &Path) -> String {
 fn describe_disc(id: usize, g: &DiscGame) -> GameInfo {
     let audio_seconds = g.audio_seconds();
     let main = g.rom.as_deref().unwrap_or(&g.image);
-    let (system, fixed, data_bytes) = match (&g.rom, g.system()) {
-        (Some(rom), _) => ("megadrive", size(rom) as f64, None),
-        (None, System::Pcecd) => ("pcecd", g.data_bytes() as f64 * DISC_DATA_RATIO, Some(g.data_bytes())),
-        (None, _) => ("megacd", g.data_bytes() as f64 * DISC_DATA_RATIO, Some(g.data_bytes())),
+    let (system, stored, data_bytes) = match (&g.rom, g.system()) {
+        (Some(rom), _) => ("megadrive", size(rom), None),
+        (None, System::Pcecd) => ("pcecd", 0, Some(g.data_bytes())),
+        (None, _) => ("megacd", 0, Some(g.data_bytes())),
     };
+    let fixed = stored as f64 + data_bytes.unwrap_or(0) as f64 * DISC_DATA_RATIO;
     GameInfo {
         id,
         system,
@@ -139,6 +197,33 @@ fn describe_disc(id: usize, g: &DiscGame) -> GameInfo {
         warnings: Vec::new(),
         no_flac: true,
         estimates: estimates(fixed, audio_seconds, true),
+        fixed_estimate: fixed as u64,
+        audio_rates: audio_rates(true),
+        stored_bytes: stored,
+        data_ratio: DISC_DATA_RATIO,
+        track_list: g
+            .toc
+            .audio_tracks()
+            .map(|t| TrackInfo {
+                number: t.number as u16,
+                seconds: t.sectors() as f64 / 75.0,
+                bytes: t.sectors() * 2352,
+            })
+            .collect(),
+        files: g
+            .rom
+            .iter()
+            .map(|r| file_info(r, "Mega Drive ROM"))
+            .chain(std::iter::once(file_info(
+                &g.toc.path,
+                match g.toc.format {
+                    beehive::disc::ImageFormat::Chd => "CD image (CHD)",
+                    beehive::disc::ImageFormat::Cue => "CUE sheet",
+                    beehive::disc::ImageFormat::Iso => "CD image (ISO)",
+                },
+            )))
+            .chain(g.toc.files.iter().filter(|f| **f != g.toc.path).map(|f| file_info(f, "Track file")))
+            .collect(),
     }
 }
 
@@ -162,6 +247,24 @@ fn describe_msu1(id: usize, g: &MsuFolder) -> GameInfo {
         warnings: g.warnings.clone(),
         no_flac: false,
         estimates: estimates(fixed, audio_seconds, false),
+        fixed_estimate: fixed as u64,
+        audio_rates: audio_rates(false),
+        stored_bytes: rom_bytes,
+        data_ratio: DATA_RATIO,
+        track_list: g
+            .tracks
+            .iter()
+            .zip(&track_bytes)
+            .map(|((n, _), b)| TrackInfo {
+                number: *n,
+                seconds: b.saturating_sub(8) as f64 / 4.0 / 44_100.0,
+                bytes: *b,
+            })
+            .collect(),
+        files: std::iter::once(file_info(&g.rom, "SNES ROM"))
+            .chain(g.data.iter().map(|d| file_info(d, "MSU-1 data")))
+            .chain(g.tracks.iter().map(|(n, p)| file_info(p, format!("Track {n}"))))
+            .collect(),
     }
 }
 
@@ -180,9 +283,9 @@ fn same_game(a: &Game, b: &Game) -> bool {
     canon(a) == canon(b)
 }
 
-/// Adds the games in a folder, or the one game an `.msu`, `.md`, `.chd`, `.cue` or `.iso`
-/// file belongs to,
-/// to the queue. Games already in it are counted, not added again.
+/// Adds the games in a folder, or the one game a file belongs to (any of its files: ROM,
+/// `.msu`, a track, a CD image or a file a CUE sheet names), to the queue. Games already
+/// in it are counted, not added again.
 #[tauri::command]
 fn add_source(state: State<'_, AppState>, path: String, recursive: bool) -> Result<AddResult, String> {
     add_to_queue(&mut state.games.lock().unwrap(), Path::new(&path), recursive)
@@ -191,15 +294,8 @@ fn add_source(state: State<'_, AppState>, path: String, recursive: bool) -> Resu
 fn add_to_queue(queue: &mut Queue, path: &Path, recursive: bool) -> Result<AddResult, String> {
     let path = path.to_path_buf();
     let (root, found) = if path.is_file() {
-        let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
-        if !matches!(ext.as_str(), "msu" | "md" | "gen" | "chd" | "cue" | "iso") {
-            return Err(format!(
-                "{} isn't a folder, an .msu file, an MSU-MD game's .md, .chd or .cue, or a Sega CD or PC Engine CD disc image (.chd, .cue or .iso).",
-                path.file_name().unwrap_or_default().to_string_lossy()
-            ));
-        }
         let root = path.parent().unwrap_or(Path::new("/")).to_path_buf();
-        let game = Game::open(&path).map_err(|e| format!("{e:#}"))?;
+        let game = open_any_file(&path).map_err(|e| format!("{e:#}"))?;
         (root, vec![Ok(game)])
     } else {
         let found = find_games(&path, recursive).map_err(|e| format!("{e:#}"))?;
@@ -238,6 +334,12 @@ fn remove_game(state: State<'_, AppState>, id: usize) {
 struct OutputPlan {
     output: String,
     exists: bool,
+}
+
+/// Empties the queue.
+#[tauri::command]
+fn clear_queue(state: State<'_, AppState>) {
+    state.games.lock().unwrap().games.clear();
 }
 
 /// Where a game's pack goes: `<name>.hive` in `dest`, or `<name> (2).hive` and so on if a
@@ -282,6 +384,10 @@ enum GameOutcome {
         packed_bytes: u64,
         preset: Preset,
         seconds: f64,
+        /// The original files were moved to the Trash (when asked to).
+        trashed: bool,
+        /// Why they couldn't be, if they couldn't.
+        trash_error: Option<String>,
     },
     Failed {
         id: usize,
@@ -293,7 +399,9 @@ enum GameOutcome {
 }
 
 /// Packs one game into `output` (from `plan_output`), replacing a file that is there,
-/// sending "progress" events while it works.
+/// sending "progress" events while it works. Several games can be packed at once.
+/// `trash_originals`: once the new pack has passed its check (packing reads every pack
+/// back), the game's files go to the Trash.
 #[tauri::command]
 async fn pack_game(
     app: AppHandle,
@@ -301,16 +409,17 @@ async fn pack_game(
     id: usize,
     output: String,
     preset: Preset,
+    trash_originals: bool,
 ) -> Result<GameOutcome, String> {
     let game = state.games.lock().unwrap().games.get(&id).cloned().ok_or("that game is no longer in the queue")?;
     let output = PathBuf::from(output);
     if let Some(dir) = output.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("can't create {}: {e}", dir.display()))?;
     }
-    let cancel = state.cancel.clone();
-    cancel.store(false, Ordering::Relaxed);
+    let cancel = Arc::new(AtomicBool::new(false));
+    state.cancels.lock().unwrap().insert(id, cancel.clone());
 
-    tauri::async_runtime::spawn_blocking(move || {
+    let outcome = tauri::async_runtime::spawn_blocking(move || {
         let preset = preset_for(&game, preset);
         let opts = PackOptions { preset, audio: None, data: DataCodec::ZstdSeekable, zstd_level: 19, title: None };
         let report = |p: Progress| {
@@ -318,26 +427,86 @@ async fn pack_game(
         };
         let started = Instant::now();
         match game.pack(&output, &opts, &report, &cancel) {
-            Ok(r) => GameOutcome::Done {
-                id,
-                output: output.to_string_lossy().into_owned(),
-                original_bytes: r.original_bytes,
-                packed_bytes: r.packed_bytes,
-                preset,
-                seconds: started.elapsed().as_secs_f64(),
-            },
+            Ok(r) => {
+                let seconds = started.elapsed().as_secs_f64();
+                let trash_error = if trash_originals { trash_files(&game.files(), &output).err() } else { None };
+                GameOutcome::Done {
+                    id,
+                    output: output.to_string_lossy().into_owned(),
+                    original_bytes: r.original_bytes,
+                    packed_bytes: r.packed_bytes,
+                    preset,
+                    seconds,
+                    trashed: trash_originals && trash_error.is_none(),
+                    trash_error,
+                }
+            }
             Err(e) if e.downcast_ref::<Cancelled>().is_some() => GameOutcome::Cancelled { id },
             Err(e) => GameOutcome::Failed { id, message: format!("{e:#}") },
         }
     })
     .await
-    .map_err(|e| e.to_string())
+    .map_err(|e| e.to_string());
+    state.cancels.lock().unwrap().remove(&id);
+    outcome
 }
 
-/// Stops the game being packed: it stops soon and leaves no file.
+/// Moves a game's files to the Trash (never the new pack, nor a file twice).
+fn trash_files(files: &[PathBuf], output: &Path) -> Result<(), String> {
+    let mut files: Vec<&PathBuf> = files.iter().filter(|f| f.as_path() != output && f.exists()).collect();
+    files.sort();
+    files.dedup();
+    trash::delete_all(files).map_err(|e| format!("couldn't move the originals to the Trash: {e}"))
+}
+
+/// Stops every game being packed: each stops soon and leaves no file.
 #[tauri::command]
 fn cancel_pack(state: State<'_, AppState>) {
-    state.cancel.store(true, Ordering::Relaxed);
+    for c in state.cancels.lock().unwrap().values() {
+        c.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Encodes a short sample of a queued game's music at every quality step (and
+/// compresses slices of its data) for better size estimates. Takes a second or two.
+#[tauri::command]
+async fn measure_game(state: State<'_, AppState>, id: usize) -> Result<beehive::measure::Measured, String> {
+    let game = state.games.lock().unwrap().games.get(&id).cloned().ok_or("that game is no longer in the queue")?;
+    let cancel = state.measure_cancel.lock().unwrap().clone();
+    tauri::async_runtime::spawn_blocking(move || match beehive::measure::measure(&game, &cancel) {
+        Ok(m) => Ok(m),
+        Err(e) if e.downcast_ref::<Cancelled>().is_some() => Err("cancelled".to_string()),
+        Err(e) => Err(format!("{e:#}")),
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Stops measuring under way (compressing is about to start and wants the processor).
+#[tauri::command]
+fn cancel_measure(state: State<'_, AppState>) {
+    let mut c = state.measure_cancel.lock().unwrap();
+    c.store(true, Ordering::Relaxed);
+    *c = Arc::new(AtomicBool::new(false));
+}
+
+/// Keeps the computer awake (the screen may still sleep) while `on`.
+#[tauri::command]
+fn keep_awake(state: State<'_, AppState>, on: bool) -> Result<(), String> {
+    let mut awake = state.awake.lock().unwrap();
+    if !on {
+        *awake = None;
+    } else if awake.is_none() {
+        let guard = keepawake::Builder::default()
+            .idle(true)
+            .reason("Compressing games")
+            .app_name("Beehive")
+            .app_reverse_domain("io.github.moroboshi69.beehive")
+            .create()
+            .map_err(|e| e.to_string())?;
+        *awake = Some(guard);
+    }
+    Ok(())
 }
 
 #[derive(Serialize)]
@@ -375,22 +544,657 @@ fn file_exists(path: String) -> bool {
     Path::new(&path).is_file()
 }
 
+// ---------- .hive files: the player, the library, extracting ----------
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct HiveTrack {
+    number: u16,
+    /// "ogg", "flac" or "pcm".
+    codec: &'static str,
+    seconds: f64,
+    /// Where the track loops back to, in seconds, for a track that loops (MSU-1 tracks
+    /// with a loop point after their start).
+    loop_seconds: Option<f64>,
+    /// Bytes the track takes in the pack.
+    bytes: u64,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct HivePart {
+    /// What the entry is, in words ("ROM", "Track 3", ...).
+    label: String,
+    entry: String,
+    bytes: u64,
+    /// Its size uncompressed, when the pack says.
+    original: Option<u64>,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct HiveInfo {
+    path: String,
+    title: String,
+    system: &'static str,
+    bytes: u64,
+    created_by: Option<String>,
+    tracks: Vec<HiveTrack>,
+    parts: Vec<HivePart>,
+    /// Music, in seconds.
+    seconds: f64,
+}
+
+fn system_id(s: System) -> &'static str {
+    match s {
+        System::Snes => "snes",
+        System::Megadrive => "megadrive",
+        System::Megacd => "megacd",
+        System::Pcecd => "pcecd",
+    }
+}
+
+fn title_of(m: &Manifest, path: &Path) -> String {
+    m.title.clone().unwrap_or_else(|| path.file_stem().unwrap_or_default().to_string_lossy().into_owned())
+}
+
+fn track_seconds(m: &Manifest) -> f64 {
+    m.tracks.iter().map(|t| t.samples as f64 / 44_100.0).sum()
+}
+
+fn hive_info(path: &Path) -> anyhow::Result<HiveInfo> {
+    let m = beehive::hive::manifest(path)?;
+    let sizes: HashMap<String, u64> = beehive::hive::entry_sizes(path)?.into_iter().collect();
+    let entry = |e: &str| sizes.get(e).copied().unwrap_or(0);
+    let mut parts = vec![HivePart {
+        label: "Table of contents".into(),
+        entry: beehive::manifest::MANIFEST_PATH.into(),
+        bytes: entry(beehive::manifest::MANIFEST_PATH),
+        original: None,
+    }];
+    if let Some(r) = &m.rom {
+        parts.push(HivePart { label: "ROM".into(), entry: r.path.clone(), bytes: entry(&r.path), original: None });
+    }
+    if let Some(d) = &m.data {
+        parts.push(HivePart {
+            label: "MSU-1 data".into(),
+            entry: d.path.clone(),
+            bytes: entry(&d.path),
+            original: Some(d.size),
+        });
+    }
+    if let Some(disc) = &m.disc {
+        if let Some(d) = &disc.data {
+            let tracks = disc.toc.iter().filter(|t| t.kind == TocTrackType::Data).count();
+            let label =
+                if tracks == 1 { "Disc data track".to_string() } else { format!("Disc data ({tracks} tracks)") };
+            parts.push(HivePart {
+                label,
+                entry: d.path.clone(),
+                bytes: entry(&d.path),
+                original: Some(d.sectors * u64::from(d.sector_size)),
+            });
+            if let Some(x) = &d.exceptions {
+                parts.push(HivePart {
+                    label: "Disc sectors kept whole".into(),
+                    entry: x.path.clone(),
+                    bytes: entry(&x.path),
+                    original: None,
+                });
+            }
+        }
+    }
+    let tracks: Vec<HiveTrack> = m
+        .tracks
+        .iter()
+        .map(|t| HiveTrack {
+            number: t.number,
+            codec: t.codec.extension(),
+            seconds: t.samples as f64 / 44_100.0,
+            loop_seconds: (m.system == System::Snes && t.loop_start > 0).then(|| t.loop_start as f64 / 44_100.0),
+            bytes: entry(&t.path),
+        })
+        .collect();
+    for t in &m.tracks {
+        parts.push(HivePart {
+            label: format!("Track {}", t.number),
+            entry: t.path.clone(),
+            bytes: entry(&t.path),
+            original: Some(t.samples * 4),
+        });
+    }
+    Ok(HiveInfo {
+        path: path.to_string_lossy().into_owned(),
+        title: title_of(&m, path),
+        system: system_id(m.system),
+        bytes: size(path),
+        created_by: m.created_by.clone(),
+        seconds: track_seconds(&m),
+        tracks,
+        parts,
+    })
+}
+
+/// What's in a `.hive`: its title, system, tracks and files (reads only its table of
+/// contents, so it's quick; `check_hive` reads everything).
+#[tauri::command]
+async fn open_hive(path: String) -> Result<HiveInfo, String> {
+    tauri::async_runtime::spawn_blocking(move || hive_info(Path::new(&path)).map_err(|e| format!("{e:#}")))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OpenedTrack {
+    id: u32,
+    /// Length in sample frames (44.1 kHz).
+    frames: u64,
+}
+
+/// Opens one track of a `.hive` for the player, which then reads it a piece at a time
+/// with `track_read` (so it can start playing at once) and closes it with `track_close`.
+#[tauri::command]
+async fn track_open(state: State<'_, AppState>, path: String, number: u16) -> Result<OpenedTrack, String> {
+    let stream = tauri::async_runtime::spawn_blocking(move || {
+        beehive::hive::TrackStream::open(Path::new(&path), number).map_err(|e| format!("{e:#}"))
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    let frames = stream.frames();
+    let id = state.next_stream.fetch_add(1, Ordering::Relaxed);
+    state.streams.lock().unwrap().insert(id, Arc::new(Mutex::new(stream)));
+    Ok(OpenedTrack { id, frames })
+}
+
+/// The next (up to) `frames` frames of an opened track, as little-endian 32-bit floats:
+/// the left channel, then the right. Empty at the end.
+#[tauri::command]
+async fn track_read(state: State<'_, AppState>, id: u32, frames: usize) -> Result<tauri::ipc::Response, String> {
+    let stream = state.streams.lock().unwrap().get(&id).cloned().ok_or("that track was closed")?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let samples = stream.lock().unwrap().read(frames.min(441_000)).map_err(|e| format!("{e:#}"))?;
+        let mut bytes = Vec::with_capacity(samples.len() * 4);
+        for v in samples {
+            bytes.extend_from_slice(&v.to_le_bytes());
+        }
+        Ok(tauri::ipc::Response::new(bytes))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn track_close(state: State<'_, AppState>, id: u32) {
+    state.streams.lock().unwrap().remove(&id);
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct ExtractProgress {
+    path: String,
+    done: usize,
+    total: usize,
+}
+
+/// Writes a `.hive`'s files into a new folder in `dest` and returns that folder. `pcm`
+/// writes an MSU-1 pack's music as `.pcm` tracks, so the folder is a playable game again.
+#[tauri::command]
+async fn extract_hive(app: AppHandle, path: String, dest: String, pcm: bool) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let music = if pcm { beehive::hive::MusicAs::Pcm } else { beehive::hive::MusicAs::Stored };
+        let report = |done, total| {
+            let _ = app.emit("extract-progress", ExtractProgress { path: path.clone(), done, total });
+        };
+        beehive::hive::extract(Path::new(&path), Path::new(&dest), music, &report)
+            .map(|p| p.to_string_lossy().into_owned())
+            .map_err(|e| format!("{e:#}"))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[derive(Serialize, serde::Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct LibraryEntry {
+    path: String,
+    title: String,
+    system: String,
+    tracks: usize,
+    seconds: f64,
+    bytes: u64,
+    /// When the file last changed (seconds since 1970): with `bytes`, how a rescan knows
+    /// it can reuse this.
+    modified: u64,
+    /// About how big the game is uncompressed (ROM, data, disc and music as plain
+    /// samples), for what compressing saved.
+    original_bytes: u64,
+    /// "ogg", "flac" or "pcm" (the first track's), or "" with no music.
+    codec: String,
+}
+
+fn modified_secs(m: &std::fs::Metadata) -> u64 {
+    m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs())
+}
+
+fn library_entry(p: &Path, meta: &std::fs::Metadata) -> Option<LibraryEntry> {
+    let (mut zip, m) = beehive::verify::open(p).ok()?;
+    let rom = m.rom.as_ref().and_then(|r| zip.by_name(&r.path).ok().map(|e| e.size())).unwrap_or(0);
+    let data = m.data.as_ref().map_or(0, |d| d.size);
+    let music: u64 = m.tracks.iter().map(|t| t.samples * 4).sum();
+    let disc = m.disc.as_ref().map_or(0, |d| d.end * 2352);
+    // A disc's sectors hold its music too: count them once.
+    let original = rom + data + if disc > 0 { disc } else { music };
+    Some(LibraryEntry {
+        title: title_of(&m, p),
+        system: system_id(m.system).to_string(),
+        tracks: m.tracks.len(),
+        seconds: track_seconds(&m),
+        bytes: meta.len(),
+        modified: modified_secs(meta),
+        original_bytes: original,
+        codec: m.tracks.first().map(|t| t.codec.extension().to_string()).unwrap_or_default(),
+        path: p.to_string_lossy().into_owned(),
+    })
+}
+
+/// Every `.hive` in these folders and their subfolders (hidden folders left out), with
+/// what its table of contents says. Files that aren't packs are left out. Files that
+/// haven't changed since `known` was read are taken from it unopened.
+fn scan(folders: &[String], known: &HashMap<String, LibraryEntry>) -> Vec<LibraryEntry> {
+    fn walk(dir: &Path, out: &mut Vec<PathBuf>, depth: usize) {
+        let Ok(rd) = std::fs::read_dir(dir) else { return };
+        for e in rd.flatten() {
+            let p = e.path();
+            let hidden = e.file_name().to_string_lossy().starts_with('.');
+            if hidden {
+                continue;
+            }
+            if p.is_dir() {
+                if depth < 8 {
+                    walk(&p, out, depth + 1);
+                }
+            } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("hive")) {
+                out.push(p);
+            }
+        }
+    }
+    let mut files = Vec::new();
+    for f in folders {
+        walk(Path::new(f), &mut files, 0);
+    }
+    files.sort();
+    files.dedup();
+    files
+        .into_iter()
+        .filter_map(|p| {
+            let meta = std::fs::metadata(&p).ok()?;
+            let key = p.to_string_lossy();
+            match known.get(key.as_ref()) {
+                Some(e) if e.bytes == meta.len() && e.modified == modified_secs(&meta) => Some(e.clone()),
+                _ => library_entry(&p, &meta),
+            }
+        })
+        .collect()
+}
+
+fn cache_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    app.path().app_cache_dir().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn scan_library(app: AppHandle, folders: Vec<String>) -> Result<Vec<LibraryEntry>, String> {
+    let file = cache_dir(&app)?.join("library.json");
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let known = state.library.lock().unwrap().clone().unwrap_or_else(|| {
+            std::fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+        });
+        let entries = scan(&folders, &known);
+        let map: HashMap<String, LibraryEntry> = entries.iter().map(|e| (e.path.clone(), e.clone())).collect();
+        if let Some(dir) = file.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = std::fs::write(&file, serde_json::to_vec(&map).unwrap_or_default());
+        *state.library.lock().unwrap() = Some(map);
+        entries
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+/// Moves `.hive` files to the Trash (the duplicate finder). Nothing else is touched.
+#[tauri::command]
+fn trash_hives(paths: Vec<String>) -> Result<(), String> {
+    let files: Vec<PathBuf> = paths.iter().map(PathBuf::from).collect();
+    let not_hive = |p: &&PathBuf| !p.extension().is_some_and(|x| x.eq_ignore_ascii_case("hive")) || !p.is_file();
+    if let Some(p) = files.iter().find(not_hive) {
+        return Err(format!("{} isn't a .hive file", p.display()));
+    }
+    trash::delete_all(&files).map_err(|e| format!("couldn't move them to the Trash: {e}"))
+}
+
+// ---------- box art ----------
+
+fn art_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    Ok(cache_dir(app)?.join("art"))
+}
+
+/// The box art that best matches a game's title, fetched (once) from libretro-thumbnails.
+#[tauri::command]
+async fn art_match(app: AppHandle, system: String, title: String) -> Result<Option<art::ArtMatch>, String> {
+    let dir = art_dir(&app)?;
+    let names = art::index(&dir, &system).await.map_err(|e| format!("{e:#}"))?;
+    let Some(name) = art::best_matches(&names, &title, 1).pop() else { return Ok(None) };
+    let file = art::picture(&dir, &system, &name).await.map_err(|e| format!("{e:#}"))?;
+    Ok(Some(art::ArtMatch { name, file: file.to_string_lossy().into_owned() }))
+}
+
+/// Box-art names for "Change art…": the best for the title, or those with every word of
+/// `query`.
+#[tauri::command]
+async fn art_search(app: AppHandle, system: String, title: String, query: String) -> Result<Vec<String>, String> {
+    let names = art::index(&art_dir(&app)?, &system).await.map_err(|e| format!("{e:#}"))?;
+    Ok(if query.trim().is_empty() { art::best_matches(&names, &title, 12) } else { art::search(&names, &query, 60) })
+}
+
+/// One box art by its libretro name.
+#[tauri::command]
+async fn art_picture(app: AppHandle, system: String, name: String) -> Result<art::ArtMatch, String> {
+    let file = art::picture(&art_dir(&app)?, &system, &name).await.map_err(|e| format!("{e:#}"))?;
+    Ok(art::ArtMatch { name, file: file.to_string_lossy().into_owned() })
+}
+
+/// A picture's bytes, for the window to show (only pictures).
+#[tauri::command]
+async fn art_bytes(path: String) -> Result<tauri::ipc::Response, String> {
+    let p = PathBuf::from(&path);
+    let ext = p.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    if !["png", "jpg", "jpeg", "webp", "gif"].contains(&ext.as_str()) {
+        return Err(format!("{path} isn't a picture"));
+    }
+    tauri::async_runtime::spawn_blocking(move || std::fs::read(&p))
+        .await
+        .map_err(|e| e.to_string())?
+        .map(tauri::ipc::Response::new)
+        .map_err(|e| format!("can't read {path}: {e}"))
+}
+
+// ---------- playlists out, games to a device ----------
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ExportItem {
+    hive: String,
+    number: u16,
+    /// The game's title and the track's name, for the file and the playlist.
+    game: String,
+    name: String,
+}
+
+/// Characters file systems refuse, replaced.
+fn safe_name(s: &str) -> String {
+    s.chars()
+        .map(|c| if "/\\:*?\"<>|".contains(c) || c.is_control() { '_' } else { c })
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
+/// Writes a playlist's tracks into a new folder `<dest>/<playlist>`, as music files any
+/// player opens (Ogg Vorbis and FLAC as stored; uncompressed tracks as WAV), with an
+/// `.m3u8` playlist of them in order. Returns the folder.
+fn export_tracks(items: &[ExportItem], dest: &Path, playlist: &str) -> anyhow::Result<PathBuf> {
+    let name = safe_name(playlist);
+    let mut folder = dest.join(&name);
+    let mut n = 2;
+    while folder.exists() {
+        folder = dest.join(format!("{name} ({n})"));
+        n += 1;
+    }
+    std::fs::create_dir_all(&folder)?;
+    let mut m3u = String::from("#EXTM3U\n");
+    for (i, it) in items.iter().enumerate() {
+        let (mut zip, m) = beehive::verify::open(Path::new(&it.hive))?;
+        let t = m
+            .tracks
+            .iter()
+            .find(|t| t.number == it.number)
+            .ok_or_else(|| anyhow::anyhow!("{} has no track {}", it.game, it.number))?;
+        let bytes = beehive::verify::read_entry(&mut zip, &t.path)?;
+        let (bytes, ext) = match t.codec {
+            beehive::manifest::AudioCodec::Pcm => (beehive::hive::wav(&beehive::hive::decode(&bytes, t.codec)?), "wav"),
+            c => (bytes, c.extension()),
+        };
+        let file = format!("{:02} - {} - {}.{ext}", i + 1, safe_name(&it.game), safe_name(&it.name));
+        std::fs::write(folder.join(&file), bytes)?;
+        m3u.push_str(&format!("#EXTINF:{},{} - {}\n{file}\n", t.samples / 44_100, it.game, it.name));
+    }
+    std::fs::write(folder.join(format!("{name}.m3u8")), m3u)?;
+    Ok(folder)
+}
+
+#[tauri::command]
+async fn export_playlist(items: Vec<ExportItem>, dest: String, playlist: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || export_tracks(&items, Path::new(&dest), &playlist))
+        .await
+        .map_err(|e| e.to_string())?
+        .map(|p| p.to_string_lossy().into_owned())
+        .map_err(|e| format!("{e:#}"))
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SendItem {
+    path: String,
+    title: String,
+    system: String,
+    art: Option<String>,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct SendProgress {
+    done: usize,
+    total: usize,
+    name: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SendSummary {
+    copied: usize,
+    already_there: usize,
+    bytes: u64,
+    failed: Vec<Problem>,
+    stopped: bool,
+    /// The folders games went into, for the window to name.
+    places: Vec<String>,
+}
+
+/// Copies games into `<root>/<folder of their system>` (folders: system id → folder
+/// name), with art and gamelist entries for those that have art. Sends "send-progress".
+#[tauri::command]
+async fn send_to_device(
+    app: AppHandle,
+    items: Vec<SendItem>,
+    root: String,
+    folders: HashMap<String, String>,
+) -> Result<SendSummary, String> {
+    let cancel = app.state::<AppState>().send_cancel.clone();
+    cancel.store(false, Ordering::Relaxed);
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut sum = SendSummary {
+            copied: 0,
+            already_there: 0,
+            bytes: 0,
+            failed: Vec::new(),
+            stopped: false,
+            places: Vec::new(),
+        };
+        let total = items.len();
+        for (i, it) in items.iter().enumerate() {
+            if cancel.load(Ordering::Relaxed) {
+                sum.stopped = true;
+                break;
+            }
+            let _ = app.emit("send-progress", SendProgress { done: i, total, name: it.title.clone() });
+            let wanted = folders.get(&it.system).cloned().unwrap_or_else(|| it.system.clone());
+            let folder = device::system_dir(Path::new(&root), &wanted, &it.system);
+            let place = folder.to_string_lossy().into_owned();
+            if !sum.places.contains(&place) {
+                sum.places.push(place);
+            }
+            let item = device::Item {
+                path: PathBuf::from(&it.path),
+                title: it.title.clone(),
+                folder,
+                art: it.art.as_ref().map(PathBuf::from),
+            };
+            match device::send(&item, &cancel) {
+                Ok(device::Sent::Copied(n)) => {
+                    sum.copied += 1;
+                    sum.bytes += n;
+                }
+                Ok(device::Sent::AlreadyThere) => sum.already_there += 1,
+                Err(_) if cancel.load(Ordering::Relaxed) => sum.stopped = true,
+                Err(e) => sum.failed.push(Problem { path: it.title.clone(), message: format!("{e:#}") }),
+            }
+        }
+        let _ = app.emit("send-progress", SendProgress { done: total, total, name: String::new() });
+        sum
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn cancel_send(state: State<'_, AppState>) {
+    state.send_cancel.store(true, Ordering::Relaxed);
+}
+
+/// Which of these files still exist (playlists remember packs that may have moved).
+#[tauri::command]
+fn files_exist(paths: Vec<String>) -> Vec<bool> {
+    paths.iter().map(|p| Path::new(p).is_file()).collect()
+}
+
+/// `.hive` files the system asked the app to open before the window was listening.
+#[tauri::command]
+fn take_opened(state: State<'_, AppState>) -> Vec<String> {
+    std::mem::take(&mut *state.opened.lock().unwrap())
+}
+
+/// The `.hive` files among a command line or the files Finder hands over.
+fn hive_args(args: impl IntoIterator<Item = String>) -> Vec<String> {
+    args.into_iter().filter(|a| a.to_ascii_lowercase().ends_with(".hive") && Path::new(a).is_file()).collect()
+}
+
+/// Hands opened `.hive` files to the window: now if it's listening, or when it asks.
+fn open_files(app: &AppHandle, paths: Vec<String>) {
+    if paths.is_empty() {
+        return;
+    }
+    app.state::<AppState>().opened.lock().unwrap().extend(paths);
+    let _ = app.emit("opened", ());
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+    }
+}
+
+/// The Mac menu bar: About and Check for Updates open the app's own About window, and
+/// Undo also undoes removals in the Compress queue (the window decides; it gets "menu").
+#[cfg(target_os = "macos")]
+fn mac_menu(app: &tauri::App) -> tauri::Result<()> {
+    use tauri::menu::{MenuBuilder, MenuItemBuilder, SubmenuBuilder};
+    let about = MenuItemBuilder::with_id("about", "About Beehive").build(app)?;
+    let updates = MenuItemBuilder::with_id("check-updates", "Check for Updates…").build(app)?;
+    let settings = MenuItemBuilder::with_id("settings", "Settings…").accelerator("CmdOrCtrl+,").build(app)?;
+    let app_menu = SubmenuBuilder::new(app, "Beehive")
+        .item(&about)
+        .item(&updates)
+        .separator()
+        .item(&settings)
+        .separator()
+        .services()
+        .separator()
+        .hide()
+        .hide_others()
+        .show_all()
+        .separator()
+        .quit()
+        .build()?;
+    let undo = MenuItemBuilder::with_id("undo", "Undo").accelerator("CmdOrCtrl+Z").build(app)?;
+    let edit =
+        SubmenuBuilder::new(app, "Edit").item(&undo).redo().separator().cut().copy().paste().select_all().build()?;
+    let window = SubmenuBuilder::new(app, "Window").minimize().maximize().separator().close_window().build()?;
+    let menu = MenuBuilder::new(app).items(&[&app_menu, &edit, &window]).build()?;
+    app.set_menu(menu)?;
+    app.on_menu_event(|app, e| {
+        let _ = app.emit("menu", e.id().0.clone());
+    });
+    Ok(())
+}
+
 fn main() {
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
+        // A second launch (Explorer opening a .hive while the app runs) hands its files to
+        // this one instead of opening another window.
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| open_files(app, hive_args(args))))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_notification::init())
         .manage(AppState::default())
+        .setup(|app| {
+            // Windows and Linux pass the files to open on the command line.
+            let files = hive_args(std::env::args().skip(1));
+            app.state::<AppState>().opened.lock().unwrap().extend(files);
+            #[cfg(target_os = "macos")]
+            mac_menu(app)?;
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             add_source,
             remove_game,
+            clear_queue,
             plan_output,
             pack_game,
             cancel_pack,
+            measure_game,
+            cancel_measure,
+            keep_awake,
             check_hive,
-            file_exists
+            file_exists,
+            files_exist,
+            open_hive,
+            track_open,
+            track_read,
+            track_close,
+            extract_hive,
+            scan_library,
+            trash_hives,
+            art_match,
+            art_search,
+            art_picture,
+            art_bytes,
+            export_playlist,
+            send_to_device,
+            cancel_send,
+            take_opened
         ])
-        .run(tauri::generate_context!())
+        .build(tauri::generate_context!())
         .expect("error while running Beehive");
+    app.run(|_app, _event| {
+        // macOS hands over files opened from Finder as an event, at launch too.
+        #[cfg(target_os = "macos")]
+        if let tauri::RunEvent::Opened { urls } = _event {
+            let paths = urls.iter().filter_map(|u| u.to_file_path().ok()).map(|p| p.to_string_lossy().into_owned());
+            open_files(_app, hive_args(paths));
+        }
+    });
 }
 
 #[cfg(test)]
@@ -418,13 +1222,15 @@ mod tests {
             packed_bytes: 5,
             preset: Preset::High,
             seconds: 1.5,
+            trashed: false,
+            trash_error: None,
         })
         .unwrap();
         assert_eq!(
             done,
             serde_json::json!({
                 "status": "done", "id": 3, "output": "x.hive", "originalBytes": 10, "packedBytes": 5,
-                "preset": "high", "seconds": 1.5,
+                "preset": "high", "seconds": 1.5, "trashed": false, "trashError": null,
             })
         );
         let dir = temp("names");
@@ -465,6 +1271,30 @@ mod tests {
             title: None,
         };
         games[0].pack(&out, &opts, &|_| {}, &AtomicBool::new(false)).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn estimates_can_be_redone_from_their_parts() {
+        // The window works estimates out again after measuring, from these parts.
+        let dir = temp("parts");
+        beehive::testpack::generate(&dir).unwrap();
+        std::fs::copy(fixture("test-segacd.chd"), dir.join("Fake Sega CD.chd")).unwrap();
+        let games: Vec<Game> = find_games(&dir, false).unwrap().into_iter().map(|g| g.unwrap()).collect();
+        assert_eq!(games.len(), 2);
+        for g in &games {
+            let info = serde_json::to_value(describe(0, g)).unwrap();
+            let tracks = info["trackList"].as_array().unwrap();
+            assert_eq!(tracks.len() as u64, info["tracks"].as_u64().unwrap());
+            let secs: f64 = tracks.iter().map(|t| t["seconds"].as_f64().unwrap()).sum();
+            assert!((secs - info["audioSeconds"].as_f64().unwrap()).abs() < 0.01);
+            for (step, est) in info["estimates"].as_object().unwrap() {
+                let redone = info["storedBytes"].as_f64().unwrap()
+                    + info["dataBytes"].as_f64().unwrap_or(0.0) * info["dataRatio"].as_f64().unwrap()
+                    + info["audioSeconds"].as_f64().unwrap() * info["audioRates"][step].as_f64().unwrap();
+                assert!((redone - est.as_f64().unwrap()).abs() <= 2.0, "{step}: {redone} vs {est}");
+            }
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -550,9 +1380,88 @@ mod tests {
             assert_eq!(added.games[0].system, "megacd");
             assert_eq!(added.games[0].data_bytes, Some(300 * 2048));
         }
-        // The .bin beside the .cue isn't a game of its own.
-        let Err(err) = add_to_queue(&mut queue, &dir.join("cue/Game.bin"), false) else { panic!("a .bin was added") };
-        assert!(err.contains("isn't a folder"), "{err}");
+        // The .bin a CUE sheet names is the same game again.
+        let again = add_to_queue(&mut queue, &dir.join("cue/Game.bin"), false).unwrap();
+        assert_eq!((again.games.len(), again.duplicates), (0, 1));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Any file of a game adds that game: here an MSU-1 track.
+    #[test]
+    fn any_file_of_a_game_adds_it() {
+        let dir = temp("anyfile");
+        beehive::testpack::generate(&dir).unwrap();
+        let mut queue = Queue::default();
+        let track = dir.join(format!("{}-1.pcm", beehive::testpack::BASE_NAME));
+        let added = add_to_queue(&mut queue, &track, false).unwrap();
+        assert_eq!(added.games.len(), 1);
+        assert_eq!(added.games[0].system, "snes");
+        assert!(added.games[0].files.iter().any(|f| f.kind == "SNES ROM"));
+        assert!(added.games[0].files.iter().any(|f| f.kind == "Track 1"));
+        assert!(
+            added.games[0].fixed_estimate > 0
+                && added.games[0].fixed_estimate < added.games[0].estimates[&Preset::Handheld]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The player's view of a .hive, and the library finding it (but not a file that only
+    /// has the extension).
+    #[test]
+    fn hives_are_described_and_found() {
+        let dir = temp("hiveinfo");
+        beehive::testpack::generate(&dir.join("game")).unwrap();
+        let out = dir.join("packs/sub/Test.hive");
+        std::fs::create_dir_all(out.parent().unwrap()).unwrap();
+        let opts = PackOptions {
+            preset: Preset::Handheld,
+            audio: None,
+            data: DataCodec::ZstdSeekable,
+            zstd_level: 3,
+            title: None,
+        };
+        Game::open(&dir.join("game")).unwrap().pack(&out, &opts, &|_| {}, &AtomicBool::new(false)).unwrap();
+        std::fs::write(dir.join("packs/broken.hive"), b"not a zip").unwrap();
+
+        let info = serde_json::to_value(hive_info(&out).unwrap()).unwrap();
+        assert_eq!(info["system"], "snes");
+        assert!(info["tracks"].as_array().unwrap().len() >= 2);
+        assert_eq!(info["tracks"][0]["codec"], "ogg");
+        assert!(info["tracks"][0]["seconds"].as_f64().unwrap() > 0.0);
+        assert!(info["tracks"].as_array().unwrap().iter().any(|t| t["loopSeconds"].is_f64()), "a looping test track");
+        assert_eq!(info["parts"][0]["label"], "Table of contents");
+        assert!(info["parts"].as_array().unwrap().iter().any(|p| p["label"] == "MSU-1 data"));
+
+        let folders = [dir.join("packs").to_string_lossy().into_owned()];
+        let found = scan(&folders, &HashMap::new());
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].path, out.to_string_lossy());
+        assert_eq!(found[0].codec, "ogg");
+        assert!(found[0].original_bytes > found[0].bytes, "{} vs {}", found[0].original_bytes, found[0].bytes);
+
+        // A rescan reuses what it knew of an unchanged file, and reads a changed one again.
+        let mut known: HashMap<String, LibraryEntry> = found.iter().map(|e| (e.path.clone(), e.clone())).collect();
+        known.get_mut(&found[0].path).unwrap().title = "Remembered".into();
+        assert_eq!(scan(&folders, &known)[0].title, "Remembered");
+        known.get_mut(&found[0].path).unwrap().bytes += 1;
+        assert_ne!(scan(&folders, &known)[0].title, "Remembered");
+
+        // A playlist goes out as music files and an .m3u8 of them, in order.
+        let items = vec![
+            ExportItem { hive: found[0].path.clone(), number: 4, game: "Test".into(), name: "Boss: Theme".into() },
+            ExportItem { hive: found[0].path.clone(), number: 1, game: "Test".into(), name: "Track 1".into() },
+        ];
+        let folder = export_tracks(&items, &dir, "My List").unwrap();
+        assert_eq!(folder, dir.join("My List"));
+        assert!(folder.join("01 - Test - Boss_ Theme.ogg").is_file());
+        assert!(folder.join("02 - Test - Track 1.ogg").is_file());
+        let m3u = std::fs::read_to_string(folder.join("My List.m3u8")).unwrap();
+        assert_eq!(m3u, "#EXTM3U\n#EXTINF:10,Test - Boss: Theme\n01 - Test - Boss_ Theme.ogg\n#EXTINF:6,Test - Track 1\n02 - Test - Track 1.ogg\n");
+        assert_eq!(export_tracks(&items, &dir, "My List").unwrap(), dir.join("My List (2)"));
+        assert_eq!(
+            hive_args(vec!["app".into(), out.to_string_lossy().into_owned(), "/nope.hive".into()]),
+            vec![out.to_string_lossy().into_owned()]
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -26,6 +26,7 @@ The packager works, and the emulator core plays `.hive` packs (zstd data, FLAC a
 - [x] Desktop app for the packager, for many games at once (in [gui/](gui/))
 - [x] MSU-MD packs (`.md` + `.chd`): packager, spec ([SPEC.md §9](SPEC.md)), and a Genesis Plus GX fork that plays them, at [moroboshi69/genesis-plus-gx-beehive](https://github.com/moroboshi69/genesis-plus-gx-beehive) (branch `beehive`)
 - [x] Desktop app: MSU-MD games
+- [x] Desktop app: a player for `.hive` files (playlists, library, extract), and updates from GitHub
 - [x] Sega CD packs (`.chd`): packager, spec ([SPEC.md §10](SPEC.md)), the desktop app, and the same Genesis Plus GX fork
 - [x] PC Engine CD packs (`.chd`): packager, spec ([SPEC.md §11](SPEC.md)), the desktop app, and a Beetle PCE Fast fork that plays them, at [moroboshi69/beetle-pce-fast-beehive](https://github.com/moroboshi69/beetle-pce-fast-beehive) (branch `beehive`)
 
@@ -136,24 +137,33 @@ Other audio files in a `.cue` (MP3, FLAC, Ogg) aren't supported yet; Beehive say
 
 ## The desktop app
 
-The Beehive app packs many games in one go. Drag folders or game files (`.msu`, `.md`, `.chd`, `.cue`, `.iso`: MSU-1, MSU-MD, Sega CD and PC Engine CD games)
-anywhere onto the window, or use Add folder / Add game file; every drop or pick adds the games
-it finds to the queue, from as many folders as you like. "Include subfolders" also searches
-the folders inside. Files that can't be used (an `.msu` with no ROM next to it, say) are
-listed with the reason.
+The Beehive app is a player for `.hive` files and a tool for making them. It has four screens:
 
-- **Audio quality** is a slider with the seven steps above. Each game in the queue shows its
-  estimated pack size and can have its own quality instead of the slider's. Mega Drive,
-  Sega CD and PC Engine CD games pack at High when Lossless is chosen.
-- **Pack** works through the queue one game at a time, showing each game's progress. Games
-  added while it packs join the end of the queue; Stop puts the current game back to waiting.
-  A game that fails shows why, with Try again.
-- **Packed games** stay in the list with their sizes and saving, the quality used, the time
-  taken and a Show in Finder button. The list is kept between launches; Clear finished empties it.
-- The queue and the settings sit side by side; drag the divider between them to resize
-  (double-click it to reset).
+- **Player** (the first screen). Open Hive… (or drop a `.hive` on the window, or
+  double-click one in Finder or Explorer) shows the game's tracks and what's inside, and
+  checks every file in the background, like `beehive verify`. Play, pause, previous and
+  next, ±10 seconds and a scrub bar sit in the playback bar on every screen. A track that
+  loops plays its loop twice and fades out (Settings can turn this off); repeat can be off,
+  the whole list, or one track. **Extract…** writes the game's files into a folder: the
+  ROM, the data uncompressed (a Sega CD's data track comes out as an `.iso`) and the music
+  as `.ogg`/`.flac`, or for an SNES game a playable MSU-1 folder with `.pcm` tracks.
+- **Playlists** hold tracks from any `.hive`. Tracks of a `.hive` opened from Finder or
+  Explorer join the Main Playlist (once each).
+- **Library** lists every `.hive` in the folders you add, by system; one click plays a game.
+- **Compress** (New Hive…) is a queue of games. Click **+** and choose any file of a game
+  (its ROM, `.msu`, a `-N.pcm` track, a `.chd`, `.cue`, `.bin` or `.iso`) to add that game
+  with all its files, or choose a folder to add every game in it; dropping files and folders
+  works too. Each game has a tick box (untick it to leave it out of the next run), its own
+  quality, and details showing its files and how big each part should get. **Compress**
+  works through the ticked games one at a time; finished games move below the waiting ones,
+  and a summary lists each game's size before and after when the run ends. Clear finished
+  and Remove all tidy the list.
+- **Settings**: the default folder for new `.hive` files and one for each system, the
+  player's looping, updates, and About.
 
-Dropping a `.hive` on the window checks it, like `beehive verify`.
+The app checks GitHub for a newer release when it starts (Settings can turn this off) and
+offers to install it. Releases are built by `.github/workflows/release.yml` when a version
+tag is pushed; it needs the updater key as the `TAURI_SIGNING_PRIVATE_KEY` secret.
 
 Build it (needs Rust and the Tauri CLI: `cargo install tauri-cli --version "^2"`):
 

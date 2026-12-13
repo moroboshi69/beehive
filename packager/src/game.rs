@@ -64,6 +64,24 @@ impl Game {
         }
     }
 
+    /// Every file the game is made of: ROM, data file and tracks, or the CD image and the
+    /// files a CUE sheet names.
+    pub fn files(&self) -> Vec<PathBuf> {
+        match self {
+            Game::Msu1(g) => std::iter::once(g.rom.clone())
+                .chain(g.data.clone())
+                .chain(g.tracks.iter().map(|(_, p)| p.clone()))
+                .collect(),
+            Game::MsuMd(g) | Game::SegaCd(g) | Game::PceCd(g) => g
+                .rom
+                .clone()
+                .into_iter()
+                .chain(std::iter::once(g.toc.path.clone()))
+                .chain(g.toc.files.iter().cloned())
+                .collect(),
+        }
+    }
+
     /// Packs the game into `output`; see [`crate::pack::pack_game`].
     pub fn pack(
         &self,
@@ -79,6 +97,27 @@ impl Game {
             }
         }
     }
+}
+
+/// Opens the game any one of its files belongs to: an `.msu`, ROM, `-N.pcm` track, CD
+/// image, or a `.bin` or `.wav` a CUE sheet names.
+pub fn open_any_file(path: &Path) -> Result<Game> {
+    let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    if matches!(ext.as_str(), "msu" | "chd" | "cue" | "iso") || discgame::ROM_EXTENSIONS.contains(&ext.as_str()) {
+        return Game::open(path);
+    }
+    let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let want = canon(path);
+    let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    for g in find_games(dir, false)?.into_iter().flatten() {
+        if g.files().iter().any(|f| canon(f) == want) {
+            return Ok(g);
+        }
+    }
+    bail!(
+        "{} isn't part of a game Beehive can compress (an MSU-1, MSU-MD, Sega CD or PC Engine CD game)",
+        path.file_name().unwrap_or_default().to_string_lossy()
+    )
 }
 
 /// A CD image with no Mega Drive ROM beside it: a Sega CD or a PC Engine CD game.

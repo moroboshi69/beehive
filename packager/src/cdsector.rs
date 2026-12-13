@@ -41,7 +41,14 @@ fn bcd(v: u64) -> u8 {
 }
 
 /// One ECC block (P or Q) over the sector from its header on.
-fn ecc_block(sector: &mut [u8; RAW], major_count: usize, minor_count: usize, major_mult: usize, minor_inc: usize, dest: usize) {
+fn ecc_block(
+    sector: &mut [u8; RAW],
+    major_count: usize,
+    minor_count: usize,
+    major_mult: usize,
+    minor_inc: usize,
+    dest: usize,
+) {
     let t = tables();
     let size = major_count * minor_count;
     for major in 0..major_count {

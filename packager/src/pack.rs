@@ -15,7 +15,9 @@ use zip::{CompressionMethod, ZipWriter};
 
 /// How the audio is stored: six Ogg Vorbis quality steps, smallest first, then lossless
 /// FLAC. Sizes are per hour of CD-quality stereo music, measured on game soundtracks.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, clap::ValueEnum, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, clap::ValueEnum, serde::Serialize, serde::Deserialize,
+)]
 #[serde(rename_all = "lowercase")]
 pub enum Preset {
     /// Ogg Vorbis q-1: the smallest packs; music sounds muffled (~20 MB per hour)
@@ -37,8 +39,15 @@ pub enum Preset {
 
 impl Preset {
     /// Every step, smallest first.
-    pub const ALL: [Preset; 7] =
-        [Preset::Smallest, Preset::Tiny, Preset::Small, Preset::Handheld, Preset::Balanced, Preset::High, Preset::Archival];
+    pub const ALL: [Preset; 7] = [
+        Preset::Smallest,
+        Preset::Tiny,
+        Preset::Small,
+        Preset::Handheld,
+        Preset::Balanced,
+        Preset::High,
+        Preset::Archival,
+    ];
 
     pub(crate) fn codec(self) -> AudioCodec {
         match self {
@@ -62,7 +71,11 @@ impl Preset {
     /// The best step that is Ogg Vorbis: what a FLAC choice becomes for a game whose core
     /// can't play FLAC (Genesis Plus GX).
     pub fn without_flac(self) -> Preset {
-        if self == Preset::Archival { Preset::High } else { self }
+        if self == Preset::Archival {
+            Preset::High
+        } else {
+            self
+        }
     }
 
     /// The name shown to people.
@@ -164,16 +177,13 @@ pub fn track_dir(output: &Path) -> PathBuf {
 pub fn pack(input: &Path, output: &Path, opts: &PackOptions) -> Result<PackReport> {
     let data_started = AtomicBool::new(false);
     let print = |p: Progress| match p {
-        Progress::Found { rom, tracks, has_data } => eprintln!(
-            "Found {rom} with {tracks} track(s){}",
-            if has_data { " and a data file" } else { "" }
-        ),
+        Progress::Found { rom, tracks, has_data } => {
+            eprintln!("Found {rom} with {tracks} track(s){}", if has_data { " and a data file" } else { "" })
+        }
         Progress::Warning { message } => eprintln!("warning: {message}"),
-        Progress::Track { number, source_bytes, packed_bytes, codec, .. } => eprintln!(
-            "  track {number:>3}: {:>8} -> {:>8}  ({codec})",
-            human(source_bytes),
-            human(packed_bytes)
-        ),
+        Progress::Track { number, source_bytes, packed_bytes, codec, .. } => {
+            eprintln!("  track {number:>3}: {:>8} -> {:>8}  ({codec})", human(source_bytes), human(packed_bytes))
+        }
         Progress::Data { total, .. } => {
             if !data_started.swap(true, Ordering::Relaxed) {
                 eprintln!("Compressing data file ({})...", human(total));
@@ -231,7 +241,11 @@ impl std::fmt::Display for VerifyFailed {
 impl std::error::Error for VerifyFailed {}
 
 pub(crate) fn check(cancel: &AtomicBool) -> Result<()> {
-    if cancel.load(Ordering::Relaxed) { Err(Cancelled.into()) } else { Ok(()) }
+    if cancel.load(Ordering::Relaxed) {
+        Err(Cancelled.into())
+    } else {
+        Ok(())
+    }
 }
 
 fn pack_inner(
@@ -438,5 +452,9 @@ pub fn human(bytes: u64) -> String {
         v /= 1000.0;
         u += 1;
     }
-    if u == 0 { format!("{bytes} B") } else { format!("{v:.1} {}", UNITS[u]) }
+    if u == 0 {
+        format!("{bytes} B")
+    } else {
+        format!("{v:.1} {}", UNITS[u])
+    }
 }

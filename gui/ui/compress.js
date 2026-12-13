@@ -1,0 +1,962 @@
+// The Compress screen: a queue of games, each compressed into its own .hive, a few at a
+// time (Settings). The queue and the compressed games (the history) are remembered
+// between launches.
+"use strict";
+
+// The quality steps, smallest first: the slider's positions.
+const STEPS = [
+  { id: "smallest", name: "Smallest", desc: "Ogg Vorbis q−1 · about 20 MB per hour of music · muffled, for the most space saved" },
+  { id: "tiny", name: "Tiny", desc: "Ogg Vorbis q1 · about 34 MB per hour · fine on a handheld's speaker" },
+  { id: "small", name: "Small", desc: "Ogg Vorbis q2 · about 41 MB per hour" },
+  { id: "handheld", name: "Handheld", desc: "Ogg Vorbis q4 · about 55 MB per hour · good on headphones" },
+  { id: "balanced", name: "Balanced", desc: "Ogg Vorbis q6 · about 80 MB per hour · higher quality" },
+  { id: "high", name: "High", desc: "Ogg Vorbis q8 · about 107 MB per hour · near the original" },
+  { id: "archival", name: "Lossless", desc: "FLAC · 300–380 MB per hour · exactly the original (SNES MSU-1 only)" },
+];
+const stepName = (id) => (STEPS.find((s) => s.id === id) || STEPS[3]).name;
+
+const state = {
+  // Queue items: { id, info, preset (own quality, or null), selected, open, status, frac, text, message }
+  // status: waiting | packing | skipped | failed. Compressed games move to `history`.
+  queue: [],
+  // Compressed games, oldest first, kept between launches:
+  // { key, name, system, tracks, output, originalBytes, packedBytes, preset, seconds, at }
+  history: saved("history", []),
+  problems: [],
+  preset: saved("preset", "handheld"),
+  recursive: saved("recursive", false),
+  running: false,
+  cancelling: false,
+  run: null, // this run: { replace, taken, packed, original, packedBytes, failed, skipped, rows }
+  summary: null,
+  lastRun: null,
+};
+
+// ---------- quality and size estimates ----------
+
+function presetOf(item) { return item.preset || state.preset; }
+
+// The .hive's expected size: the ROM as it is, the data after zstd and the music at
+// this step's bytes per second. Measuring a game replaces its ratio and rates.
+function estimate(info, preset) {
+  return Math.round(info.storedBytes + (info.dataBytes || 0) * info.dataRatio + info.audioSeconds * info.audioRates[preset]);
+}
+const estimateOf = (item) => estimate(item.info, presetOf(item));
+const fixedOf = (info) => Math.round(info.storedBytes + (info.dataBytes || 0) * info.dataRatio);
+
+// Where a game's .hive goes: its system's own folder, or the default.
+function destFor(item) { return settings.systemDest[item.info.system] || settings.dest; }
+
+// ---------- adding games ----------
+
+async function addPath(path) {
+  try {
+    const r = await invoke("add_source", { path, recursive: state.recursive });
+    for (const info of r.games) {
+      state.queue.push({ id: info.id, info, preset: null, selected: true, open: false, status: "waiting", frac: 0 });
+    }
+    const known = new Set(state.problems.map((p) => p.path));
+    for (const p of r.problems) if (!known.has(p.path)) state.problems.push(p);
+    if (!settings.dest) saveSetting("dest", r.sourceDir);
+    state.summary = null;
+    const parts = [];
+    if (r.games.length) parts.push(`Added ${plural(r.games.length, "game")}`);
+    if (r.duplicates) parts.push(`${r.duplicates} already in the queue`);
+    if (r.problems.length) parts.push(`${plural(r.problems.length, "file")} couldn't be used`);
+    if (!r.games.length && !r.duplicates && !r.problems.length) parts.push("No games found there");
+    toast(parts.join(" · "), !r.games.length && !r.duplicates, 4000);
+    return r.games.length;
+  } catch (e) {
+    toast(String(e), true, 8000);
+    return 0;
+  }
+}
+
+async function addPaths(paths) {
+  $("footer-text").textContent = "Looking for games…";
+  for (const p of paths) await addPath(p);
+  renderCompress();
+}
+
+// The + button: a file picker can't also pick folders, so it asks which.
+function addGamesMenu(anchor) {
+  showMenu(anchor, [
+    { label: "Choose game files…", action: pickFiles },
+    { label: "Choose a folder…", action: pickFolder },
+  ]);
+}
+
+async function pickFolder() {
+  const paths = await T.dialog.open({ directory: true, multiple: true, title: "Add every game in a folder", defaultPath: settings.lastAddDir || undefined });
+  if (paths) addPaths([].concat(paths));
+}
+
+async function pickFiles() {
+  const paths = await T.dialog.open({
+    title: "Add games: choose any file of each game",
+    multiple: true,
+    filters: [
+      { name: "Game files", extensions: ["msu", "sfc", "smc", "pcm", "md", "gen", "chd", "cue", "iso", "bin", "wav"] },
+      { name: "All files", extensions: ["*"] },
+    ],
+  });
+  if (paths) addPaths([].concat(paths));
+}
+
+async function pickDest() {
+  const path = await T.dialog.open({ directory: true, title: "Save .hive files to", defaultPath: settings.dest || undefined });
+  if (path) {
+    saveSetting("dest", path);
+    saveSetting("destChosen", true);
+    renderCompress();
+    if (viewHooks.settingsRefresh) viewHooks.settingsRefresh();
+  }
+}
+
+// ---------- removing, and undoing it ----------
+
+// What the last removal took away: { history, problems, removed: [{ item, index }] }.
+let undoable = null;
+
+// Takes `items` out of the queue (and the app's list of games), remembering where they were.
+function takeOut(items) {
+  const removed = items.map((item) => ({ item, index: state.queue.indexOf(item) })).sort((a, b) => a.index - b.index);
+  state.queue = state.queue.filter((i) => !items.includes(i));
+  for (const { item } of removed) if (item.id !== null) invoke("remove_game", { id: item.id });
+  return removed;
+}
+
+function offerUndo(text, snapshot) {
+  undoable = snapshot;
+  toast(text, false, 8000, { label: "Undo", run: undo });
+}
+
+async function undo() {
+  const u = undoable;
+  undoable = null;
+  if (!u) return;
+  $("toast").classList.add("hidden");
+  state.history = u.history;
+  save("history", state.history);
+  state.problems = u.problems;
+  // The removed games go back where they were; the app has to find their files again.
+  for (const { item, index } of u.removed) {
+    item.id = null;
+    item.checking = true;
+    state.queue.splice(Math.min(index, state.queue.length), 0, item);
+  }
+  state.summary = null;
+  renderCompress();
+  for (const { item } of u.removed) await recheck(item);
+}
+
+function snapshot(removed) {
+  return { history: state.history.slice(), problems: state.problems.slice(), removed };
+}
+
+function removeItem(item) {
+  const before = snapshot([]);
+  before.removed = takeOut([item]);
+  renderCompress();
+  offerUndo(`Removed ${item.info.name}`, before);
+}
+
+function removeHistory(h) {
+  const before = snapshot([]);
+  state.history = state.history.filter((x) => x !== h);
+  save("history", state.history);
+  renderCompress();
+  offerUndo(`Took ${h.name} off the list (the .hive stays)`, before);
+}
+
+function clearFinished() {
+  const before = snapshot([]);
+  const n = state.history.length;
+  state.history = [];
+  save("history", state.history);
+  before.removed = takeOut(state.queue.filter((i) => i.status === "skipped" || i.status === "failed"));
+  state.summary = null;
+  renderCompress();
+  offerUndo(`Cleared ${plural(n + before.removed.length, "game")}`, before);
+}
+
+function removeAll() {
+  if (state.running) return;
+  const n = state.queue.length + state.history.length;
+  if (!n) return;
+  const before = snapshot([]);
+  before.removed = takeOut(state.queue.slice());
+  state.history = [];
+  state.problems = [];
+  state.summary = null;
+  save("history", state.history);
+  renderCompress();
+  offerUndo(`Removed ${plural(n, "game")} (.hive files already made stay where they are)`, before);
+}
+
+// ---------- the queue between launches ----------
+
+// Waiting and failed games are kept with what the app knew of them, so the queue shows at
+// once next time; their files are then looked at again in the background.
+let saveTimer = null;
+function saveQueue() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => {
+    save("queue", state.queue.map((i) => ({
+      info: i.info, preset: i.preset, selected: i.selected,
+      status: i.status === "failed" ? "failed" : "waiting", message: i.status === "failed" ? i.message : null,
+    })));
+  }, 400);
+}
+
+// Finds a game's files again (after a launch, or an undo): it gets a new id, and a fresh
+// description that keeps what measuring found if the files haven't changed.
+async function recheck(item, again = false) {
+  item.checking = true;
+  if (again) renderCompress();
+  try {
+    const r = await invoke("add_source", { path: item.info.path, recursive: false });
+    const info = r.games[0];
+    if (!info) throw new Error(r.duplicates ? "it's in the queue already" : "no game there");
+    if (!state.queue.includes(item)) { invoke("remove_game", { id: info.id }); return; }
+    if (item.info.measured && info.sourceBytes === item.info.sourceBytes) {
+      Object.assign(info, { audioRates: item.info.audioRates, dataRatio: item.info.dataRatio, measured: true });
+    }
+    item.id = info.id;
+    item.info = info;
+    if (item.missing) { item.status = "waiting"; item.message = null; item.missing = false; }
+  } catch (e) {
+    item.id = null;
+    item.missing = true;
+    item.status = "failed";
+    item.message = `Its files aren't there any more (${String(e).replace(/^Error: /, "")})`;
+  } finally {
+    item.checking = false;
+    renderCompress();
+  }
+}
+
+async function restoreQueue() {
+  const kept = saved("queue", []);
+  if (!kept.length) return;
+  state.queue = kept.filter((k) => k.info && k.info.audioRates).map((k) => ({
+    id: null, info: k.info, preset: k.preset, selected: k.selected !== false, open: false,
+    status: k.status, message: k.message, frac: 0, checking: true,
+  }));
+  renderCompress();
+  for (const item of state.queue.slice()) await recheck(item);
+}
+
+// ---------- measuring ----------
+
+async function measureItem(item) {
+  if (item.id === null || item.measuring) return;
+  item.measuring = true;
+  renderCompress();
+  try {
+    const m = await invoke("measure_game", { id: item.id });
+    if (Object.keys(m.audioRates).length) item.info.audioRates = m.audioRates;
+    if (m.dataRatio !== null && m.dataRatio !== undefined) item.info.dataRatio = m.dataRatio;
+    item.info.measured = true;
+  } catch (e) {
+    if (String(e) !== "cancelled") toast(`Couldn't measure ${item.info.name}: ${e}`, true, 6000);
+  } finally {
+    item.measuring = false;
+    renderCompress();
+  }
+}
+
+// ---------- error details ----------
+
+async function copyDetails(d) {
+  let version = "";
+  try { version = await T.app.getVersion(); } catch { /* not in the app */ }
+  copyText([
+    `Beehive ${version}`.trim(),
+    `Game: ${d.name}`,
+    `File: ${d.path}`,
+    `Quality: ${stepName(d.preset)}`,
+    `Error: ${d.message}`,
+  ].join("\n"));
+}
+
+// ---------- rendering ----------
+
+const waiting = () => state.queue.filter((i) => i.status === "waiting");
+const toDo = () => waiting().filter((i) => i.selected && i.id !== null);
+
+function renderCompress() {
+  const any = state.queue.length > 0 || state.history.length > 0;
+  $("empty").classList.toggle("hidden", any);
+  $("queue-card").classList.toggle("hidden", !any);
+  document.querySelectorAll(".recursive").forEach((c) => { c.checked = state.recursive; });
+  if (any) renderQueue();
+  renderProblems();
+  renderQuality();
+  renderFooter();
+  const w = toDo().length;
+  $("compress-badge").textContent = state.running ? "…" : String(w);
+  $("compress-badge").classList.toggle("hidden", !state.running && !w);
+  saveQueue();
+}
+
+function renderQueue() {
+  const list = $("queue");
+  list.replaceChildren();
+  // Still to do first (in queue order), then games that failed or were skipped, then
+  // compressed games, newest first.
+  const rank = (i) => (i.status === "waiting" || i.status === "packing" ? 0 : 1);
+  const ordered = [...state.queue].sort((a, b) => rank(a) - rank(b));
+  for (const item of ordered) list.append(itemRow(item));
+  for (const h of [...state.history].reverse()) list.append(historyRow(h));
+
+  const w = waiting(), packing = state.queue.filter((i) => i.status === "packing").length;
+  const unticked = w.filter((i) => !i.selected).length;
+  const parts = [];
+  if (packing) parts.push(`${packing} compressing`);
+  if (w.length) parts.push(`${w.length} waiting${unticked ? ` (${unticked} unticked)` : ""}`);
+  if (state.history.length) parts.push(`${state.history.length} done`);
+  const failed = state.queue.filter((i) => i.status === "failed").length;
+  if (failed) parts.push(`${failed} failed`);
+  $("queue-counts").textContent = parts.join(" · ");
+  $("clear-finished").disabled = !state.history.length && !state.queue.some((i) => i.status === "skipped" || i.status === "failed");
+  $("remove-all").disabled = state.running || (!state.queue.length && !state.history.length);
+  const all = $("select-all");
+  all.disabled = !w.length;
+  all.checked = w.length > 0 && w.every((i) => i.selected);
+  all.indeterminate = w.some((i) => i.selected) && !all.checked;
+}
+
+function historyRow(h) {
+  const li = el("li", "game done");
+  li.append(el("span", "tick-cell", "✓"));
+  li.append(el("span"));
+  const info = el("div");
+  info.append(el("div", "game-name", h.name));
+  info.append(sub([SYSTEMS[h.system] || "", plural(h.tracks, "track"), `compressed ${when(h.at)}`]));
+  const size = el("div", "game-size");
+  size.append(`${bytes(h.originalBytes)} → `, el("b", null, bytes(h.packedBytes)), " · ", el("span", "saving", saving(h.originalBytes, h.packedBytes)));
+  info.append(size);
+  li.append(info);
+
+  li.append(el("div", "quality-cell", stepName(h.preset)));
+  const st = el("div", "status done", "Done");
+  st.append(el("div", "status-sub", `in ${duration(h.seconds)}`));
+  li.append(st);
+
+  const actions = el("div", "actions");
+  actions.append(iconButton("Play in Beehive", PLAY_ICON, () => openHiveInPlayer(h.output)));
+  actions.append(iconButton("Show in Finder", FOLDER_ICON, () => reveal(h.output)));
+  actions.append(iconButton("Remove from the list (the .hive stays)", "×", () => removeHistory(h)));
+  li.append(actions);
+  li.title = h.output;
+  return li;
+}
+
+function itemRow(item) {
+  const g = item.info;
+  const li = el("li", `game ${item.status}${item.selected ? "" : " unticked"}${item.checking ? " checking" : ""}`);
+
+  const tick = el("input");
+  tick.type = "checkbox";
+  tick.checked = item.selected;
+  tick.disabled = item.status !== "waiting" || item.id === null;
+  tick.title = "Compress this game in the next run";
+  tick.setAttribute("aria-label", `Compress ${g.name}`);
+  tick.addEventListener("change", () => { item.selected = tick.checked; renderCompress(); });
+  const tc = el("label", "tick-cell");
+  tc.append(tick);
+  li.append(tc);
+
+  const exp = el("button", `icon expander${item.open ? " open" : ""}`);
+  exp.innerHTML = CHEVRON;
+  exp.title = item.open ? "Hide details" : "Show what's in this game";
+  exp.setAttribute("aria-expanded", String(!!item.open));
+  exp.setAttribute("aria-label", exp.title);
+  exp.addEventListener("click", () => { item.open = !item.open; renderCompress(); });
+  li.append(exp);
+
+  const info = el("div");
+  info.append(el("div", "game-name", g.name));
+  const music = `${duration(g.audioSeconds)} of music`;
+  info.append(sub([SYSTEMS[g.system], plural(g.tracks, "track"), music, g.dataBytes ? `data ${bytes(g.dataBytes)}` : ""]));
+  if (g.warnings.length) {
+    const w = el("div", "game-warn", `⚠ ${g.warnings[0]}${g.warnings.length > 1 ? ` (+${g.warnings.length - 1} more)` : ""}`);
+    w.title = g.warnings.join("\n");
+    info.append(w);
+  }
+  const size = el("div", "game-size");
+  size.append(`${bytes(g.sourceBytes)} → about `, el("b", null, bytes(estimateOf(item))));
+  info.append(size);
+  li.append(info);
+  li.title = g.path;
+
+  li.append(qualityMenu(item));
+  li.append(statusCell(item));
+
+  const actions = el("div", "actions");
+  if (item.status !== "packing" && !state.running) actions.append(iconButton("Remove from the queue", "×", () => removeItem(item)));
+  li.append(actions);
+
+  if (item.status === "failed") {
+    const err = el("div", "game-error", item.message);
+    const again = el("button", "link", item.id === null ? "Look again" : "Try again");
+    again.addEventListener("click", () => {
+      if (item.id === null) { recheck(item, true); return; }
+      item.status = "waiting"; item.message = null; item.selected = true; renderCompress();
+    });
+    const copy = el("button", "link", "Copy details");
+    copy.addEventListener("click", () => copyDetails({ name: g.name, path: g.path, preset: presetOf(item), message: item.message }));
+    err.append(" ", again, copy);
+    li.append(err);
+  }
+  if (item.open) li.append(details(item));
+  return li;
+}
+
+// What's in the original, and what compressing should make of it.
+function details(item) {
+  const g = item.info;
+  const box = el("div", "game-details");
+  const p = presetOf(item);
+  const used = p === "archival" && g.noFlac ? "high" : p;
+  const total = estimate(g, p);
+  const fixed = fixedOf(g);
+  const music = Math.max(0, total - fixed);
+  const fileBytes = (kinds) => g.files.filter((f) => kinds(f.kind)).reduce((s, f) => s + f.bytes, 0);
+  const isMusic = (k) => /^Track/.test(k);
+  const est = el("table", "est");
+  const row = (label, from, to, note, cls) => {
+    const tr = el("tr", cls || null);
+    const first = el("td");
+    first.append(label);
+    tr.append(first, el("td", "num", from), el("td", "arrow", "→"), el("td", "num", to), el("td", "muted", note || ""));
+    est.append(tr);
+    return tr;
+  };
+  // The music row opens a second level: every track's size before and after.
+  // Every track is listed under the music line (shown unless hidden with its link).
+  const tracksShown = item.tracksOpen !== false;
+  const musicLabel = (text) => {
+    const frag = document.createDocumentFragment();
+    frag.append(text);
+    if (!g.trackList || !g.trackList.length) return frag;
+    const t = el("button", "link small track-toggle", tracksShown ? `hide the ${plural(g.trackList.length, "track")}` : `show all ${plural(g.trackList.length, "track")}`);
+    t.setAttribute("aria-expanded", String(tracksShown));
+    t.addEventListener("click", (e) => { e.stopPropagation(); item.tracksOpen = !tracksShown; renderCompress(); });
+    frag.append(" · ", t);
+    return frag;
+  };
+  const tracksRow = () => {
+    if (!tracksShown || !g.trackList || !g.trackList.length) return;
+    const tr = el("tr", "tracks-row");
+    const td = el("td");
+    td.colSpan = 5;
+    const t = el("table", "track-sizes");
+    const head = el("tr");
+    for (const h of ["Track", "Length", "Now", "", "Compressed", ""]) head.append(el("th", h === "Track" ? null : "num", h));
+    t.append(head);
+    // MSU-1 tracks are files of their own: show each one's name too.
+    const fileOf = new Map(g.files.filter((f) => /^Track \d+$/.test(f.kind)).map((f) => [Number(f.kind.slice(6)), f.name]));
+    for (const k of g.trackList) {
+      const r = el("tr");
+      const name = el("td", null, `Track ${k.number}`);
+      if (fileOf.has(k.number)) name.append(el("span", "muted small", `  ${fileOf.get(k.number)}`));
+      const after = k.seconds * g.audioRates[p];
+      r.append(name, el("td", "num muted", duration(k.seconds)), el("td", "num", bytes(k.bytes)), el("td", "arrow", "→"),
+        el("td", "num", `about ${bytes(Math.round(after))}`), el("td", "saving", saving(k.bytes, after)));
+      t.append(r);
+    }
+    td.append(t);
+    tr.append(td);
+    est.append(tr);
+  };
+  const musicRow = (label, from, note) => {
+    row(musicLabel(label), from, `about ${bytes(music)}`, note, "music-row");
+    tracksRow();
+  };
+  if (g.system === "snes") {
+    musicRow("Music", bytes(fileBytes(isMusic)), `${duration(g.audioSeconds)} at ${stepName(used)}`);
+    row("ROM and data", bytes(fileBytes((k) => !isMusic(k))), `about ${bytes(fixed)}`, "zstd, the game reads it as before");
+  } else {
+    const cdBytes = (g.trackList || []).reduce((s2, k) => s2 + k.bytes, 0);
+    musicRow("Music (CD audio)", cdBytes ? bytes(cdBytes) : "", `${plural(g.tracks, "track")}, ${duration(g.audioSeconds)} at ${stepName(used)}`);
+    if (g.dataBytes) row("Game data", bytes(g.dataBytes), `about ${bytes(fixed)}`, "zstd, checked sector by sector");
+    else row("ROM", "", `about ${bytes(fixed)}`);
+  }
+  const tr = el("tr", "total");
+  tr.append(el("td", null, "Altogether"), el("td", "num", bytes(g.sourceBytes)), el("td", "arrow", "→"), el("td", "num", `about ${bytes(total)}`), el("td", "saving", saving(g.sourceBytes, total)));
+  est.append(tr);
+  box.append(est);
+
+  // Estimates use average rates; measuring encodes 20 seconds of this game's own music.
+  const m = el("div", "measure-row");
+  if (g.measured) {
+    m.append(el("span", "measured", "✓ Measured"), el("span", "muted", "Sizes come from a sample of this game's own music and data."));
+  } else if (item.measuring) {
+    m.append(el("span", "muted", "Measuring a 20-second sample…"));
+  } else {
+    const b = el("button", "small", "Measure");
+    b.title = "Compress a 20-second sample of this game's music (and a little of its data) for a closer estimate";
+    b.disabled = item.id === null || item.status === "packing" || state.running;
+    b.addEventListener("click", () => measureItem(item));
+    m.append(b, el("span", "muted", "These sizes are estimates. Measuring takes a second or two."));
+  }
+  box.append(m);
+
+  const files = el("details", "file-list");
+  files.append(el("summary", null, `${plural(g.files.length, "file")} in ${g.folder}`));
+  const ul = el("ul");
+  for (const f of g.files) {
+    const li = el("li");
+    li.append(el("span", "file-name", f.name), el("span", "muted", f.kind), el("span", "num", bytes(f.bytes)));
+    ul.append(li);
+  }
+  files.append(ul);
+  box.append(files);
+  return box;
+}
+
+// Each waiting game can have its own quality; "Default" follows the slider.
+function qualityMenu(item) {
+  const sel = el("select", "quality-menu");
+  sel.setAttribute("aria-label", `Quality for ${item.info.name}`);
+  const def = el("option", null, `Default (${stepName(state.preset === "archival" && item.info.noFlac ? "high" : state.preset)})`);
+  def.value = "";
+  sel.append(def);
+  for (const s of STEPS) {
+    const o = el("option", null, s.name);
+    o.value = s.id;
+    if (s.id === "archival" && item.info.noFlac) { o.disabled = true; o.textContent = "Lossless (not for this system)"; }
+    sel.append(o);
+  }
+  sel.value = item.preset || "";
+  sel.disabled = item.status === "packing";
+  sel.addEventListener("change", () => { item.preset = sel.value || null; renderCompress(); });
+  return sel;
+}
+
+function statusCell(item) {
+  const cell = el("div", `status ${item.status}`);
+  switch (item.status) {
+    case "waiting":
+      cell.textContent = !item.selected ? "Not this run" : item.cancelled ? "Waiting (stopped)" : "Waiting";
+      break;
+    case "packing": {
+      cell.textContent = item.text || "Starting…";
+      const bar = el("div", "mini");
+      const fill = el("div");
+      fill.style.width = `${Math.round(item.frac * 100)}%`;
+      bar.append(fill);
+      cell.append(bar);
+      break;
+    }
+    case "skipped": cell.textContent = "Skipped: file exists"; break;
+    case "failed": cell.textContent = "Failed"; break;
+  }
+  return cell;
+}
+
+function renderProblems() {
+  const problems = state.problems;
+  $("problems").classList.toggle("hidden", problems.length === 0);
+  if (!problems.length) return;
+  $("problems-title").textContent = `${plural(problems.length, "file")} couldn't be used`;
+  const ul = $("problems-list");
+  ul.replaceChildren();
+  for (const p of problems) {
+    const li = el("li");
+    li.append(el("b", null, p.path), `: ${p.message}`);
+    ul.append(li);
+  }
+}
+
+function renderQuality() {
+  const i = Math.max(0, STEPS.findIndex((s) => s.id === state.preset));
+  $("quality").value = String(i);
+  $("quality-name").textContent = STEPS[i].name;
+  const descs = $("quality-descs");
+  if (!descs.children.length) for (const s of STEPS) descs.append(el("span", "muted", s.desc));
+  [...descs.children].forEach((d, n) => d.classList.toggle("on", n === i));
+  document.querySelectorAll(".quality-ticks i").forEach((t, n) => t.classList.toggle("on", n === i));
+  const w = toDo();
+  const est = w.reduce((s, item) => s + estimateOf(item), 0);
+  $("quality-estimate").textContent = w.length ? `${plural(w.length, "game")} → about ${bytes(est)}` : "";
+  $("dest-path").textContent = settings.dest ? pathText(settings.dest) : "Choose a folder";
+  $("dest-path").title = settings.dest || "";
+  const own = Object.keys(settings.systemDest).filter((k) => settings.systemDest[k]).map((k) => SYSTEMS[k]);
+  $("dest-note").textContent = own.length ? `${own.join(", ")} games go to their own folders (Settings).` : "";
+}
+
+function renderFooter() {
+  const text = $("footer-text");
+  const pack = $("pack");
+  const cancel = $("cancel");
+  $("last-summary").classList.toggle("hidden", !state.lastRun || state.running);
+  if (state.running) {
+    pack.classList.add("hidden");
+    cancel.classList.remove("hidden");
+    cancel.disabled = state.cancelling;
+    cancel.textContent = state.cancelling ? "Stopping…" : "Stop";
+    $("overall").classList.remove("hidden");
+    updateRunText();
+    return;
+  }
+  cancel.classList.add("hidden");
+  $("overall").classList.add("hidden");
+  const w = toDo();
+  const missingDest = w.some((i) => !destFor(i));
+  pack.classList.remove("hidden");
+  pack.disabled = w.length === 0 || missingDest;
+  pack.textContent = w.length > 1 ? `Compress ${w.length} games` : "Compress";
+  if (state.summary) {
+    text.textContent = state.summary;
+  } else if (w.length) {
+    const est = w.reduce((s, item) => s + estimateOf(item), 0);
+    const src = w.reduce((s, item) => s + item.info.sourceBytes, 0);
+    text.textContent = `${plural(w.length, "game")} ticked · about ${bytes(est)} from ${bytes(src)}`
+      + (missingDest ? " · choose where to save them" : "");
+  } else if (waiting().length) {
+    text.textContent = "Tick the games to compress";
+  } else if (state.history.length) {
+    const o = state.history.reduce((s, h) => s + h.originalBytes, 0);
+    const p = state.history.reduce((s, h) => s + h.packedBytes, 0);
+    text.textContent = `${plural(state.history.length, "game")} compressed: ${bytes(o)} → ${bytes(p)} (${saving(o, p)})`;
+  } else {
+    text.textContent = "Add games to start";
+  }
+}
+
+// ---------- compressing ----------
+
+function fraction(p, hasData) {
+  switch (p.kind) {
+    case "found": return 0.02;
+    case "track": return 0.02 + (hasData ? 0.68 : 0.88) * (p.done / p.total);
+    case "data": return 0.7 + 0.25 * (p.total ? p.done / p.total : 1);
+    case "writing": return hasData ? 0.7 : 0.92;
+    case "verifying": return 0.96;
+    default: return null;
+  }
+}
+
+function stepText(p) {
+  switch (p.kind) {
+    case "track": return `Track ${p.done}/${p.total}`;
+    case "data": return `Data ${Math.round((p.total ? p.done / p.total : 1) * 100)}%`;
+    case "writing": return "Writing";
+    case "verifying": return "Checking";
+    default: return null;
+  }
+}
+
+// The footer while compressing: which game, how far, and the run's total so far.
+function updateRunText() {
+  const items = state.queue.filter((i) => i.status === "packing");
+  const run = state.run;
+  const left = toDo().length;
+  const doneCount = run.packed + run.failed + run.skipped;
+  const total = doneCount + left + items.length;
+  const frac = items.reduce((s2, i) => s2 + i.frac, 0);
+  $("overall-fill").style.width = `${Math.round(((doneCount + frac) / Math.max(total, 1)) * 100)}%`;
+  if (!items.length) { $("footer-text").textContent = "Compressing…"; return; }
+  if (items.length === 1) {
+    const item = items[0];
+    const step = item.text ? `: ${item.text.toLowerCase()}` : "";
+    $("footer-text").textContent = `Compressing ${doneCount + 1} of ${total} · ${item.info.name}${step}`;
+    return;
+  }
+  $("footer-text").textContent = `Compressing ${items.length} at once, ${doneCount} of ${total} done · ${items.map((i) => i.info.name).join(", ")}`;
+}
+
+T.event.listen("progress", ({ payload }) => {
+  const item = state.queue.find((i) => i.id === payload.id);
+  if (!item || item.status !== "packing") return;
+  const f = fraction(payload.progress, item.info.dataBytes !== null);
+  if (f !== null) item.frac = Math.max(item.frac, f);
+  const t = stepText(payload.progress);
+  if (t) item.text = t;
+  renderCompress();
+});
+
+async function packOne(item) {
+  item.status = "packing";
+  item.frac = 0;
+  item.text = "Starting";
+  item.cancelled = false;
+  renderCompress();
+  const row = { name: item.info.name, system: item.info.system, originalBytes: item.info.sourceBytes, path: item.info.path, preset: presetOf(item) };
+  state.run.rows.push(row);
+  let plan;
+  try {
+    // One game at a time picks its file name, so two games never get the same one.
+    const lock = state.run.planLock.then(async () => {
+      const p = await invoke("plan_output", { id: item.id, dest: destFor(item), taken: state.run.taken });
+      state.run.taken.push(p.output);
+      return p;
+    });
+    state.run.planLock = lock.catch(() => {});
+    plan = await lock;
+  } catch (e) {
+    Object.assign(item, { status: "failed", message: String(e) });
+    Object.assign(row, { status: "failed", message: String(e) });
+    state.run.failed++;
+    return;
+  }
+  if (plan.exists) {
+    if (state.run.replace === null) {
+      // Asked once, even with several games finding a file at the same time.
+      if (!state.run.replaceAsk) {
+        state.run.replaceAsk = T.dialog.ask(
+          `A file named “${baseName(plan.output)}” is already in the destination folder. Replace existing .hive files, or skip those games? (This answer holds until the queue stops.)`,
+          { title: "File already exists", kind: "warning", okLabel: "Replace", cancelLabel: "Skip them" },
+        );
+      }
+      state.run.replace = await state.run.replaceAsk;
+    }
+    if (!state.run.replace) {
+      item.status = "skipped";
+      Object.assign(row, { status: "skipped", output: plan.output });
+      state.run.skipped++;
+      return;
+    }
+  }
+  let r;
+  try {
+    r = await invoke("pack_game", { id: item.id, output: plan.output, preset: presetOf(item), trashOriginals: !!settings.trashOriginals });
+  } catch (e) {
+    r = { status: "failed", message: String(e) };
+  }
+  if (r.status === "done") {
+    state.history.push({
+      key: item.info.path, name: item.info.name, system: item.info.system, tracks: item.info.tracks,
+      output: r.output, originalBytes: r.originalBytes, packedBytes: r.packedBytes,
+      preset: r.preset, seconds: r.seconds, at: Date.now(), trashed: !!r.trashed,
+    });
+    if (r.trashError) toast(`${item.info.name}: ${r.trashError}`, true, 8000);
+    save("history", state.history);
+    state.queue = state.queue.filter((i) => i !== item);
+    invoke("remove_game", { id: item.id });
+    state.run.packed++;
+    state.run.original += r.originalBytes;
+    state.run.packedBytes += r.packedBytes;
+    Object.assign(row, { status: "done", output: r.output, originalBytes: r.originalBytes, packedBytes: r.packedBytes, seconds: r.seconds, preset: r.preset });
+  } else if (r.status === "cancelled") {
+    Object.assign(item, { status: "waiting", frac: 0, text: null, cancelled: true });
+    state.run.rows = state.run.rows.filter((x) => x !== row);
+  } else {
+    Object.assign(item, { status: "failed", message: r.message });
+    Object.assign(row, { status: "failed", message: r.message });
+    state.run.failed++;
+  }
+}
+
+// Compresses ticked waiting games in queue order until none are left or Stop is
+// pressed. Games added meanwhile join the end and are compressed too.
+async function runQueue() {
+  if (state.running) return;
+  state.running = true;
+  state.cancelling = false;
+  state.summary = null;
+  state.run = {
+    replace: null, replaceAsk: null, planLock: Promise.resolve(), taken: [],
+    packed: 0, original: 0, packedBytes: 0, failed: 0, skipped: 0, rows: [], started: Date.now(),
+  };
+  // Measuring would slow compressing down; and the computer shouldn't sleep meanwhile.
+  invoke("cancel_measure");
+  invoke("keep_awake", { on: true }).catch(() => {});
+  renderCompress();
+  // A few workers, each taking the next ticked game until none are left or Stop is
+  // pressed. (packOne marks its game at once, so two workers never take the same one.)
+  const next = () => state.queue.find((i) => i.status === "waiting" && i.selected && i.id !== null && destFor(i));
+  const worker = async () => {
+    for (;;) {
+      if (state.cancelling) return;
+      const item = next();
+      if (!item) return;
+      await packOne(item);
+      renderCompress();
+    }
+  };
+  const n = Math.max(1, Math.min(4, Number(settings.parallel) || 1));
+  await Promise.all(Array.from({ length: n }, worker));
+  invoke("keep_awake", { on: false }).catch(() => {});
+  const run = state.run;
+  const parts = [];
+  if (run.packed) parts.push(`Compressed ${plural(run.packed, "game")}: ${bytes(run.original)} → ${bytes(run.packedBytes)} (${saving(run.original, run.packedBytes)})`);
+  if (run.skipped) parts.push(`${run.skipped} skipped`);
+  if (run.failed) parts.push(`${run.failed} failed`);
+  if (state.cancelling) parts.push(`stopped with ${plural(toDo().length, "game")} still waiting`);
+  const summary = parts.join(" · ") || "Nothing compressed";
+  state.summary = summary[0].toUpperCase() + summary.slice(1);
+  run.stopped = state.cancelling;
+  run.seconds = (Date.now() - run.started) / 1000;
+  state.running = false;
+  state.cancelling = false;
+  if (run.rows.length) {
+    state.lastRun = run;
+    showRunSummary(run);
+    notifyDone(run, state.summary);
+  }
+  renderCompress();
+}
+
+// When the window is in the background: a notification, and the Dock badge counts the
+// games compressed until the window comes forward again.
+let badgeCount = 0;
+async function notifyDone(run, summary) {
+  if (document.hasFocus()) return;
+  badgeCount += run.packed;
+  try { if (badgeCount) await T.window.getCurrentWindow().setBadgeCount(badgeCount); } catch { /* no badge here */ }
+  try {
+    const n = T.notification;
+    let ok = await n.isPermissionGranted();
+    if (!ok) ok = (await n.requestPermission()) === "granted";
+    if (ok) n.sendNotification({ title: run.stopped ? "Compressing stopped" : "Compressing finished", body: summary });
+  } catch { /* notifications unavailable */ }
+}
+window.addEventListener("focus", () => {
+  if (!badgeCount) return;
+  badgeCount = 0;
+  try { T.window.getCurrentWindow().setBadgeCount(undefined); } catch { /* no badge here */ }
+});
+
+// After a run: every game's sizes before and after, the total saved, and any errors.
+function showRunSummary(run) {
+  openModal((m) => {
+    m.classList.add("wide-modal");
+    m.append(el("h2", null, run.stopped ? "Stopped" : "Done"));
+    const saved = run.original - run.packedBytes;
+    const lead = el("p", "muted");
+    lead.textContent = run.packed
+      ? `${plural(run.packed, "game")} compressed in ${duration(run.seconds)}: ${bytes(run.original)} → ${bytes(run.packedBytes)}, ${bytes(Math.max(0, saved))} saved (${saving(run.original, run.packedBytes)}).`
+      : "No game was compressed.";
+    m.append(lead);
+    const table = el("table", "summary-table");
+    const head = el("tr");
+    for (const h of ["Game", "Before", "After", "Saved", ""]) head.append(el("th", null, h));
+    table.append(head);
+    for (const r of run.rows) {
+      const tr = el("tr", r.status);
+      const name = el("td");
+      name.append(el("div", "game-name", r.name), el("div", "game-sub", SYSTEMS[r.system] || ""));
+      tr.append(name);
+      tr.append(el("td", "num", bytes(r.originalBytes)));
+      if (r.status === "done") {
+        tr.append(el("td", "num", bytes(r.packedBytes)), el("td", "num saving", saving(r.originalBytes, r.packedBytes)));
+        const a = el("td", "actions");
+        a.append(iconButton("Play in Beehive", PLAY_ICON, () => { closeModal(); openHiveInPlayer(r.output); }));
+        a.append(iconButton("Show in Finder", FOLDER_ICON, () => reveal(r.output)));
+        tr.append(a);
+      } else {
+        const msg = el("td", r.status === "failed" ? "bad" : "muted", r.status === "failed" ? `Failed: ${r.message}` : "Skipped: a file with its name exists");
+        msg.colSpan = 3;
+        tr.append(msg);
+        if (r.status === "failed") {
+          const a = el("td", "actions");
+          const copy = el("button", "link", "Copy details");
+          copy.addEventListener("click", () => copyDetails(r));
+          a.append(copy);
+          tr.append(a);
+        }
+      }
+      table.append(tr);
+    }
+    const scroll = el("div", "summary-scroll");
+    scroll.append(table);
+    m.append(scroll);
+    const row = el("div", "modal-actions");
+    const close = el("button", "primary", "Close");
+    close.addEventListener("click", closeModal);
+    row.append(close);
+    m.append(row);
+  });
+}
+
+// ---------- wiring ----------
+
+document.querySelectorAll(".add-games").forEach((b) => b.addEventListener("click", (e) => { e.stopPropagation(); addGamesMenu(b); }));
+$("pick-dest").addEventListener("click", pickDest);
+$("clear-finished").addEventListener("click", clearFinished);
+$("remove-all").addEventListener("click", removeAll);
+$("pack").addEventListener("click", runQueue);
+$("last-summary").addEventListener("click", () => state.lastRun && showRunSummary(state.lastRun));
+$("cancel").addEventListener("click", async () => {
+  state.cancelling = true;
+  renderCompress();
+  await invoke("cancel_pack");
+});
+document.addEventListener("keydown", (e) => {
+  if (!(e.metaKey || e.ctrlKey) || e.shiftKey || e.key.toLowerCase() !== "z" || currentView !== "compress" || !undoable) return;
+  const t = e.target;
+  if (t && (t.tagName === "TEXTAREA" || (t.tagName === "INPUT" && !["checkbox", "range", "radio"].includes(t.type)))) return;
+  e.preventDefault();
+  undo();
+});
+$("select-all").addEventListener("change", (e) => {
+  for (const i of waiting()) if (i.id !== null) i.selected = e.target.checked;
+  renderCompress();
+});
+$("quality").addEventListener("input", (e) => {
+  state.preset = STEPS[Number(e.target.value)].id;
+  save("preset", state.preset);
+  state.summary = null;
+  renderCompress();
+});
+document.querySelectorAll(".recursive").forEach((c) => c.addEventListener("change", () => {
+  state.recursive = c.checked;
+  save("recursive", state.recursive);
+  renderCompress();
+}));
+
+// ---------- resizable panels ----------
+
+// The settings panel's width: dragged with the divider (or arrow keys on it), kept
+// between launches, and always leaving the queue room.
+const SIDE_DEFAULT = 300, SIDE_MIN = 240, SIDE_MAX = 480, QUEUE_MIN = 520;
+function setSideWidth(w, keep = true) {
+  const main = $("main");
+  if (!main.clientWidth) return w; // hidden: sized when shown
+  const room = main.clientWidth - parseFloat(getComputedStyle(main).paddingLeft) * 2 - $("splitter").offsetWidth - QUEUE_MIN;
+  const width = Math.round(Math.max(SIDE_MIN, Math.min(w, Math.max(SIDE_MIN, room), SIDE_MAX)));
+  main.style.setProperty("--side-width", `${width}px`);
+  $("splitter").setAttribute("aria-valuenow", String(width));
+  if (keep) save("sideWidth", width);
+  return width;
+}
+(function splitter() {
+  const bar = $("splitter");
+  let wanted = saved("sideWidth", SIDE_DEFAULT);
+  $("main").style.setProperty("--side-width", `${wanted}px`);
+  bar.addEventListener("pointerdown", (e) => {
+    bar.setPointerCapture(e.pointerId);
+    bar.classList.add("dragging");
+    document.body.classList.add("resizing");
+  });
+  bar.addEventListener("pointermove", (e) => {
+    if (!bar.hasPointerCapture(e.pointerId)) return;
+    const main = $("main").getBoundingClientRect();
+    const pad = parseFloat(getComputedStyle($("main")).paddingRight);
+    wanted = setSideWidth(main.right - pad - e.clientX - bar.offsetWidth / 2);
+  });
+  const end = (e) => {
+    if (bar.hasPointerCapture(e.pointerId)) bar.releasePointerCapture(e.pointerId);
+    bar.classList.remove("dragging");
+    document.body.classList.remove("resizing");
+  };
+  bar.addEventListener("pointerup", end);
+  bar.addEventListener("pointercancel", end);
+  bar.addEventListener("dblclick", () => { wanted = setSideWidth(SIDE_DEFAULT); });
+  bar.addEventListener("keydown", (e) => {
+    const step = e.shiftKey ? 64 : 16;
+    if (e.key === "ArrowLeft") wanted = setSideWidth(wanted + step);
+    else if (e.key === "ArrowRight") wanted = setSideWidth(wanted - step);
+    else return;
+    e.preventDefault();
+  });
+  // A narrower window squeezes the settings panel first; widening gives it back.
+  window.addEventListener("resize", () => setSideWidth(saved("sideWidth", SIDE_DEFAULT), false));
+  viewHooks.compress = () => { setSideWidth(saved("sideWidth", SIDE_DEFAULT), false); renderCompress(); };
+})();
+
+restoreQueue();

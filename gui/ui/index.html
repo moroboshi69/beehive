@@ -9,99 +9,292 @@
 <body>
 <header class="bar">
   <div class="brand">
-    <svg class="logo" viewBox="0 0 64 64" aria-hidden="true">
-      <rect x="2" y="2" width="60" height="60" rx="13" fill="#2b2219"/>
-      <g fill="#f5b301">
-        <path d="M32 14.5l7.5 4.3v8.7L32 31.8l-7.5-4.3v-8.7z" opacity=".85"/>
-        <path d="M23.5 29.2l7.5 4.3v8.7l-7.5 4.3-7.5-4.3v-8.7z"/>
-        <path d="M40.5 29.2l7.5 4.3v8.7l-7.5 4.3-7.5-4.3v-8.7z" opacity=".7"/>
-      </g>
-    </svg>
-    <div>
-      <h1>Beehive</h1>
-      <p class="tagline">Pack MSU-1, MSU-MD, Sega CD and PC Engine CD games into single .hive files</p>
-    </div>
+    <img class="logo" src="logo.svg" alt="">
+    <h1>Beehive</h1>
   </div>
-  <button id="check-hive" class="ghost">Check a .hive…</button>
+  <nav class="tabs" role="tablist" aria-label="Screens">
+    <button role="tab" data-view="player" id="tab-player">Player</button>
+    <button role="tab" data-view="library" id="tab-library">Library</button>
+    <button role="tab" data-view="compress" id="tab-compress">Compress <span class="tab-badge hidden" id="compress-badge"></span></button>
+    <button role="tab" data-view="settings" id="tab-settings">Settings</button>
+  </nav>
+  <div class="bar-end"></div>
 </header>
 
-<main id="main">
- <div id="left" class="pane">
-  <!-- Nothing queued yet: one big drop zone -->
-  <section id="empty" class="drop" tabindex="-1">
-    <div class="drop-inner">
-      <svg class="drop-icon" viewBox="0 0 48 48" aria-hidden="true"><path d="M6 14a4 4 0 0 1 4-4h9l4 4h15a4 4 0 0 1 4 4v18a4 4 0 0 1-4 4H10a4 4 0 0 1-4-4z" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linejoin="round"/><path d="M24 20v12m-5-5l5 5 5-5" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
-      <p class="drop-title">Drag folders of games, or game files, here</p>
-      <p class="drop-sub">Every MSU-1 game (.msu), MSU-MD game (.md + .chd or .cue), Sega CD and PC Engine CD game (.chd, .cue or .iso) found joins the queue and becomes its own .hive. Drop as many as you like, from different folders.</p>
-      <div class="row gap">
-        <button class="primary add-folder">Add folder…</button>
-        <button class="add-file">Add game file…</button>
+<div id="update-banner" class="banner hidden" role="status">
+  <span id="update-text"></span>
+  <div class="row gap">
+    <button class="small primary" id="update-install">Install and restart</button>
+    <button class="small ghost" id="update-later">Later</button>
+  </div>
+</div>
+
+<main id="views">
+  <!-- ============ Player ============ -->
+  <section id="view-player" class="view">
+    <aside class="sidebar">
+      <div class="side-actions">
+        <button class="primary wide" id="open-hive">Open Hive…</button>
+        <button class="wide" id="new-hive">New Hive…</button>
       </div>
-      <label class="check"><input type="checkbox" class="recursive"> Include subfolders</label>
+      <div class="side-group">
+        <div class="side-head"><span>Playlists</span><button class="icon" id="new-playlist" title="New playlist" aria-label="New playlist">+</button></div>
+        <ul id="playlist-nav" class="side-list"></ul>
+      </div>
+      <div class="side-group">
+        <div class="side-head"><span>Recently opened</span></div>
+        <ul id="recent-nav" class="side-list"></ul>
+      </div>
+    </aside>
+    <div class="content" id="player-content"></div>
+  </section>
+
+  <!-- ============ Library ============ -->
+  <section id="view-library" class="view hidden">
+    <div class="content wide-content">
+      <div class="page-head">
+        <div>
+          <h2 class="page-title">Library</h2>
+          <p class="muted" id="library-sub"></p>
+        </div>
+        <div class="row gap">
+          <input type="search" id="library-filter" placeholder="Search" aria-label="Search the library">
+          <select id="library-sort" class="select" aria-label="Sort the library">
+            <option value="system">By system</option>
+            <option value="name">By name</option>
+            <option value="size">Biggest first</option>
+            <option value="saved">Most space saved</option>
+            <option value="added">Newest first</option>
+          </select>
+          <button id="library-rescan">Rescan</button>
+          <button class="primary" id="library-add">Add folder…</button>
+          <button class="icon more-button" id="library-more" title="More" aria-label="More"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1.8" fill="currentColor"/><circle cx="12" cy="12" r="1.8" fill="currentColor"/><circle cx="19" cy="12" r="1.8" fill="currentColor"/></svg></button>
+        </div>
+      </div>
+      <div id="library-folders" class="chips"></div>
+      <div id="library-selbar" class="sel-bar hidden" role="toolbar" aria-label="Chosen games">
+        <span class="sel-text"><span id="library-selcount"></span><span id="library-selhint" class="muted small"></span></span>
+        <span class="sel-actions">
+          <button class="primary small" id="sel-send">Send to device…</button>
+          <button class="small" id="sel-check">Check</button>
+          <button class="small" id="sel-trash">Move to Trash…</button>
+          <button class="small" id="sel-clear" title="Esc">Clear</button>
+        </span>
+      </div>
+      <div id="library-list"></div>
     </div>
   </section>
 
-  <!-- The queue: games waiting, packing, and packed (kept between launches) -->
-  <section id="queue-card" class="card hidden">
-    <div class="card-head">
-      <div class="row gap"><h2>Queue</h2><span class="muted" id="queue-counts"></span></div>
-      <div class="row gap">
-        <button class="small add-folder">Add folder…</button>
-        <button class="small add-file">Add game file…</button>
-        <button class="small" id="clear-finished">Clear finished</button>
+  <!-- ============ Compress ============ -->
+  <section id="view-compress" class="view hidden">
+    <div class="compress-main" id="main">
+      <div id="left" class="pane">
+        <!-- Nothing queued yet: one big drop zone -->
+        <section id="empty" class="drop" tabindex="-1">
+          <div class="drop-inner">
+            <button class="plus-big add-games" aria-label="Add games" title="Add games">+</button>
+            <p class="drop-title">Add games to compress</p>
+            <p class="drop-sub">Click + and choose any file of a game (its ROM, .msu, a track, a .chd, .cue, .bin or .iso) to add that game, or choose a folder to add every game in it. You can also drag files and folders here.</p>
+            <p class="drop-sub small">MSU-1 (SNES) · MSU-MD (Mega Drive) · Sega CD · PC Engine CD</p>
+            <label class="check"><input type="checkbox" class="recursive"> Include subfolders when adding a folder</label>
+          </div>
+        </section>
+
+        <!-- The queue: games waiting, compressing, and compressed (kept between launches) -->
+        <section id="queue-card" class="card hidden">
+          <div class="card-head">
+            <div class="row gap">
+              <button class="plus add-games" aria-label="Add games" title="Add games">+</button>
+              <h2>Queue</h2><span class="muted" id="queue-counts"></span>
+            </div>
+            <div class="row gap">
+              <label class="check small"><input type="checkbox" class="recursive"> Include subfolders</label>
+              <button class="small" id="clear-finished">Clear finished</button>
+              <button class="small" id="remove-all">Remove all</button>
+            </div>
+          </div>
+          <div class="queue-head">
+            <label class="check" title="Tick or untick every waiting game"><input type="checkbox" id="select-all" aria-label="Tick or untick every waiting game"></label>
+            <span></span><span>Game</span><span>Quality</span><span class="right">Status</span><span></span>
+          </div>
+          <ul id="queue" class="games"></ul>
+          <details id="problems" class="problems hidden">
+            <summary id="problems-title"></summary>
+            <ul id="problems-list"></ul>
+          </details>
+        </section>
+      </div>
+
+      <!-- Drag (or focus and use the arrow keys) to resize the panels; double-click to reset -->
+      <div id="splitter" class="splitter" role="separator" aria-orientation="vertical" aria-label="Resize the queue and settings panels" tabindex="0" title="Drag to resize · double-click to reset"></div>
+
+      <aside id="side" class="pane side">
+        <section id="output-card" class="card">
+          <div class="card-head"><h2>Audio quality</h2><span class="muted" id="quality-estimate"></span></div>
+          <div class="quality">
+            <div class="quality-now">
+              <b id="quality-name"></b>
+              <!-- Every description sits in the same spot; the tallest sets the height, so the slider never moves. -->
+              <div class="quality-descs" id="quality-descs"></div>
+            </div>
+            <input type="range" id="quality" min="0" max="6" step="1" value="3" aria-label="Audio quality">
+            <div class="quality-ticks" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+            <div class="quality-ends" aria-hidden="true"><span>Smaller files</span><span>Better sound</span></div>
+            <p class="quality-note muted">Mega Drive, Sega CD and PC Engine CD games can't use Lossless and are compressed at High. Each game in the queue can also have its own quality.</p>
+          </div>
+          <div class="dest">
+            <span class="dest-label">Save .hive files to</span>
+            <div class="path-row">
+              <span class="path" id="dest-path"></span>
+              <button id="pick-dest" class="small">Choose…</button>
+            </div>
+            <span class="muted small" id="dest-note"></span>
+          </div>
+        </section>
+      </aside>
+    </div>
+    <div id="footer" class="compress-footer">
+      <div class="footer-info">
+        <div id="footer-text"></div>
+        <div id="overall" class="meter hidden"><div class="meter-fill" id="overall-fill"></div></div>
+      </div>
+      <div class="row gap" id="footer-actions">
+        <button id="last-summary" class="ghost hidden">Last run</button>
+        <button id="cancel" class="hidden">Stop</button>
+        <button id="pack" class="primary">Compress</button>
       </div>
     </div>
-    <div class="drop-strip">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11m-5-5l5 5 5-5M5 20h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
-      <span>Drag more folders or game files anywhere on this window to add them to the queue</span>
-      <label class="check"><input type="checkbox" class="recursive"> Include subfolders</label>
-    </div>
-    <ul id="queue" class="games"></ul>
-    <details id="problems" class="problems hidden">
-      <summary id="problems-title"></summary>
-      <ul id="problems-list"></ul>
-    </details>
   </section>
- </div>
 
- <!-- Drag (or focus and use the arrow keys) to resize the panels; double-click to reset -->
- <div id="splitter" class="splitter" role="separator" aria-orientation="vertical" aria-label="Resize the queue and settings panels" tabindex="0" title="Drag to resize · double-click to reset"></div>
+  <!-- ============ Settings ============ -->
+  <section id="view-settings" class="view hidden">
+    <div class="content wide-content settings">
+      <h2 class="page-title">Settings</h2>
 
- <aside id="side" class="pane side">
-  <section id="output-card" class="card">
-    <div class="card-head"><h2>Audio quality</h2><span class="muted" id="quality-estimate"></span></div>
-    <div class="quality">
-      <div class="quality-now"><b id="quality-name"></b> <span class="muted" id="quality-desc"></span></div>
-      <input type="range" id="quality" min="0" max="6" step="1" value="3" aria-label="Audio quality">
-      <div class="quality-ticks" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
-      <div class="quality-ends" aria-hidden="true"><span>Smaller packs</span><span>Better sound</span></div>
-      <p class="quality-note muted">Mega Drive, Sega CD and PC Engine CD games can't use Lossless and pack at High. Each game in the queue can also have its own quality.</p>
-    </div>
-    <div class="dest">
-      <span class="dest-label">Save packs to</span>
-      <div class="path-row">
-        <span class="path" id="dest-path"></span>
-        <button id="pick-dest" class="small">Choose…</button>
-      </div>
+      <section class="card">
+        <h2>Where compressed games go</h2>
+        <div class="setting">
+          <div><b>Default folder</b><p class="muted">Every game goes here unless its system has a folder of its own.</p></div>
+          <div class="path-row"><span class="path" id="set-dest"></span><button class="small" id="set-dest-pick">Choose…</button></div>
+        </div>
+        <div id="system-dests"></div>
+      </section>
+
+      <section class="card">
+        <h2>Box art and devices</h2>
+        <label class="setting check-setting">
+          <div><b>Show box art</b><p class="muted">Pictures come from libretro-thumbnails (on GitHub), found by each game's name and kept on this computer. To pick a different one, click the art on a game's page, or use a game's ⋯ button in the Library.</p></div>
+          <input type="checkbox" id="set-art">
+        </label>
+        <div class="setting">
+          <div><b>Device folder</b><p class="muted">Where “Send to device” copies games: your handheld's roms folder, or the one on its SD card.</p></div>
+          <div class="path-row"><span class="path" id="set-device"></span><button class="small" id="set-device-pick">Choose…</button></div>
+        </div>
+        <div id="device-folders"></div>
+      </section>
+
+      <section class="card">
+        <h2>Compressing</h2>
+        <div class="setting">
+          <div><b>Games at once</b><p class="muted">Each game already uses every processor core for its music, so more at once mostly helps while one game's data is being compressed. Two suits most computers.</p></div>
+          <select id="set-parallel" class="select" aria-label="Games compressed at once">
+            <option value="1">1 game</option>
+            <option value="2">2 games</option>
+            <option value="3">3 games</option>
+            <option value="4">4 games</option>
+          </select>
+        </div>
+        <label class="setting check-setting">
+          <div><b>Move originals to the Trash</b><p class="muted">Once a game's .hive has been read back and every file checks out, its original files go to the Trash. You can still take them back out from there.</p></div>
+          <input type="checkbox" id="set-trash">
+        </label>
+      </section>
+
+      <section class="card">
+        <h2>Player</h2>
+        <div class="setting">
+          <div><b>Looping tracks</b><p class="muted">Game music often loops forever. Choose how many times a looping track (↻) plays its loop before it fades out, like a soundtrack.</p></div>
+          <select id="set-loop" class="select" aria-label="Looping tracks">
+            <option value="0">Stop at the end, no loop</option>
+            <option value="1">Play the loop once, then fade</option>
+            <option value="2">Play the loop 2 times, then fade</option>
+            <option value="3">Play the loop 3 times, then fade</option>
+            <option value="4">Play the loop 4 times, then fade</option>
+            <option value="5">Play the loop 5 times, then fade</option>
+            <option value="-1">Loop forever</option>
+          </select>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>Updates</h2>
+        <label class="setting check-setting">
+          <div><b>Check for updates when Beehive starts</b><p class="muted">Beehive looks for a newer release on GitHub and asks before installing it.</p></div>
+          <input type="checkbox" id="set-updates">
+        </label>
+        <div class="setting">
+          <div><b>Version <span class="app-version"></span></b><p class="muted" id="update-status"></p></div>
+          <button class="small" id="check-updates">Check now</button>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>Keyboard shortcuts</h2>
+        <table class="shortcuts" id="shortcuts"></table>
+      </section>
+
+      <section class="card about">
+        <img class="logo big" src="logo.svg" alt="">
+        <div>
+          <h2>About Beehive</h2>
+          <p>Plays .hive files, and compresses MSU-1, MSU-MD, Sega CD and PC Engine CD games into them.</p>
+          <p>Made by <b>Sean B. Moore</b>.</p>
+          <p class="muted">Version <span class="app-version"></span> · <button class="link" id="open-github">github.com/moroboshi69/beehive</button></p>
+        </div>
+      </section>
     </div>
   </section>
- </aside>
 </main>
 
-<footer id="footer" class="footer">
-  <div class="footer-info">
-    <div id="footer-text"></div>
-    <div id="overall" class="meter hidden"><div class="meter-fill" id="overall-fill"></div></div>
+<!-- ============ Playback bar: on every screen ============ -->
+<footer class="transport" id="transport">
+  <div class="np">
+    <div class="np-title" id="np-title">Nothing playing</div>
+    <div class="np-sub" id="np-sub"></div>
   </div>
-  <div class="row gap" id="footer-actions">
-    <button id="cancel" class="hidden">Cancel</button>
-    <button id="pack" class="primary">Pack</button>
+  <div class="tp-center">
+    <div class="tp-buttons">
+      <button class="tp" id="tp-prev" title="Previous track" aria-label="Previous track"><svg viewBox="0 0 24 24"><path d="M6 5v14" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/><path d="M19 5L9 12l10 7z" fill="currentColor"/></svg></button>
+      <button class="tp" id="tp-back" title="Back 10 seconds" aria-label="Back 10 seconds"><svg viewBox="0 0 24 24"><path d="M11 6L4 12l7 6zM20 6l-7 6 7 6z" fill="currentColor"/></svg></button>
+      <button class="tp play" id="tp-play" title="Play" aria-label="Play"><svg viewBox="0 0 24 24"><path id="play-path" d="M8 5l12 7-12 7z" fill="currentColor"/></svg></button>
+      <button class="tp" id="tp-fwd" title="Forward 10 seconds" aria-label="Forward 10 seconds"><svg viewBox="0 0 24 24"><path d="M13 6l7 6-7 6zM4 6l7 6-7 6z" fill="currentColor"/></svg></button>
+      <button class="tp" id="tp-next" title="Next track" aria-label="Next track"><svg viewBox="0 0 24 24"><path d="M18 5v14" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/><path d="M5 5l10 7-10 7z" fill="currentColor"/></svg></button>
+    </div>
+    <div class="scrub">
+      <span id="tp-pos">0:00</span>
+      <input type="range" id="tp-scrub" min="0" max="1000" value="0" step="1" aria-label="Position in the track" disabled>
+      <span id="tp-len">0:00</span>
+    </div>
+  </div>
+  <div class="tp-end">
+    <button class="tp small-tp" id="tp-sleep" title="Sleep timer" aria-label="Sleep timer"><svg viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg></button>
+    <button class="tp small-tp" id="tp-shuffle" title="Shuffle: off" aria-label="Shuffle: off"><svg viewBox="0 0 24 24"><path d="M4 7h3.5c2 0 3.2 1 4.3 2.8l1.4 2.4C14.3 14 15.5 17 17.5 17H20m0 0l-3-3m3 3l-3 3M4 17h3.5c1.4 0 2.4-.6 3.2-1.6M20 7h-2.5c-1.4 0-2.4.6-3.2 1.6M20 7l-3-3m3 3l-3 3" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+    <button class="tp small-tp" id="tp-repeat" title="Repeat: off" aria-label="Repeat: off"><svg viewBox="0 0 24 24"><path d="M4 11V9a3 3 0 0 1 3-3h11l-3-3m3 3l-3 3M20 13v2a3 3 0 0 1-3 3H6l3 3m-3-3l3-3" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg><i id="repeat-one" class="hidden">1</i></button>
+    <svg class="vol-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9h4l5-4v14l-5-4H4z" fill="currentColor"/><path d="M16 8.5a5 5 0 0 1 0 7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+    <input type="range" id="tp-volume" min="0" max="100" value="80" aria-label="Volume">
   </div>
 </footer>
 
+<div id="menu" class="menu hidden" role="menu"></div>
+<div id="modal-veil" class="modal-veil hidden"><div id="modal" class="modal" role="dialog" aria-modal="true"></div></div>
 <div id="toast" class="toast hidden" role="status"></div>
-<div id="drag-veil" class="veil hidden"><p>Drop to add to the queue</p></div>
+<div id="drag-veil" class="veil hidden"><p id="drag-text">Drop to open</p></div>
 
-<script src="app.js"></script>
+<script src="common.js"></script>
+<script src="compress.js"></script>
+<script src="player.js"></script>
+<script src="library.js"></script>
+<script src="settings.js"></script>
+<script src="main.js"></script>
 </body>
 </html>

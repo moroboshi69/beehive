@@ -124,9 +124,7 @@ impl<'a> SeekableReader<'a> {
         let entry_len = if has_checksum { 12 } else { 8 };
         let count = le32(end - FOOTER_LEN) as usize;
         let table_len = count * entry_len + FOOTER_LEN;
-        let table_start = end
-            .checked_sub(table_len + 8)
-            .context("seek table is larger than the data file")?;
+        let table_start = end.checked_sub(table_len + 8).context("seek table is larger than the data file")?;
         if le32(table_start) != SKIPPABLE_MAGIC || le32(table_start + 4) as usize != table_len {
             bail!("corrupt zstd seek table header");
         }

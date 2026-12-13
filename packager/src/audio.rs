@@ -5,8 +5,8 @@ use crate::msu::{PcmTrack, CHANNELS, SAMPLE_RATE};
 use anyhow::{anyhow, bail, Context, Result};
 use std::fs::File;
 use std::io::{BufWriter, Cursor, Seek, SeekFrom, Write};
-use std::path::Path;
 use std::num::{NonZeroU32, NonZeroU8};
+use std::path::Path;
 
 /// Encodes one track into the file at `path`. Returns the file's size. `loop_tags` adds
 /// LOOPSTART/LOOPLENGTH tags (MSU-1 tracks; CD tracks have no loop point).
@@ -55,9 +55,8 @@ fn encode_flac<W: Write + Seek>(track: &PcmTrack, out: &mut W, loop_tags: bool) 
 
     const STREAMINFO: u8 = 0;
     const STREAMINFO_LEN: u8 = 34;
-    let config = flacenc::config::Encoder::default()
-        .into_verified()
-        .map_err(|e| anyhow!("FLAC encoder config error: {e:?}"))?;
+    let config =
+        flacenc::config::Encoder::default().into_verified().map_err(|e| anyhow!("FLAC encoder config error: {e:?}"))?;
     let block = config.block_size;
     let channels = CHANNELS as usize;
     let tags = flac_tag_block(track, loop_tags);
@@ -112,10 +111,7 @@ fn encode_flac<W: Write + Seek>(track: &PcmTrack, out: &mut W, loop_tags: bool) 
 /// track taken out of a pack loops in ordinary players too. The emulator ignores them:
 /// it loops from the manifest.
 fn loop_tags_for(track: &PcmTrack) -> [(&'static str, String); 2] {
-    [
-        ("LOOPSTART", track.loop_start.to_string()),
-        ("LOOPLENGTH", (track.frames() - track.loop_start).to_string()),
-    ]
+    [("LOOPSTART", track.loop_start.to_string()), ("LOOPLENGTH", (track.frames() - track.loop_start).to_string())]
 }
 
 /// A complete VORBIS_COMMENT metadata block (FLAC's tag block) holding the loop tags
@@ -150,9 +146,7 @@ fn encode_vorbis(track: &PcmTrack, quality: f32, serial: i32, loop_tags: bool) -
         Vec::new(),
         serial,
     );
-    builder.bitrate_management_strategy(VorbisBitrateManagementStrategy::QualityVbr {
-        target_quality: quality,
-    });
+    builder.bitrate_management_strategy(VorbisBitrateManagementStrategy::QualityVbr { target_quality: quality });
     // Informational loop tags (SPEC.md §4.4) so the file loops in ordinary players too.
     if loop_tags {
         for (key, value) in loop_tags_for(track) {

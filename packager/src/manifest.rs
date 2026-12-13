@@ -209,11 +209,7 @@ impl Manifest {
             bail!("not a Beehive pack (format is {:?})", self.format);
         }
         if self.version != FORMAT_VERSION {
-            bail!(
-                "unsupported pack version {} (this build understands {})",
-                self.version,
-                FORMAT_VERSION
-            );
+            bail!("unsupported pack version {} (this build understands {})", self.version, FORMAT_VERSION);
         }
         let mut seen = std::collections::HashSet::new();
         for t in &self.tracks {
@@ -221,12 +217,7 @@ impl Manifest {
                 bail!("track {} is listed twice", t.number);
             }
             if t.samples > 0 && t.loop_start >= t.samples {
-                bail!(
-                    "track {}: loop point {} is not inside the track ({} frames)",
-                    t.number,
-                    t.loop_start,
-                    t.samples
-                );
+                bail!("track {}: loop point {} is not inside the track ({} frames)", t.number, t.loop_start, t.samples);
             }
         }
         self.validate_disc()?;
@@ -263,7 +254,9 @@ impl Manifest {
             bail!("a disc pack has no MSU-1 data file");
         }
         if let Some(d) = &disc.data {
-            if !matches!(d.sector_size, 2048 | 2352) || !matches!(d.mode, 1 | 2) || (d.mode == 2 && d.sector_size != 2352)
+            if !matches!(d.sector_size, 2048 | 2352)
+                || !matches!(d.mode, 1 | 2)
+                || (d.mode == 2 && d.sector_size != 2352)
             {
                 bail!("unsupported data track format ({} byte sectors, mode {})", d.sector_size, d.mode);
             }
@@ -274,13 +267,17 @@ impl Manifest {
                 if self.system != System::Pcecd || d.sector_size != 2048 {
                     bail!("only PC Engine CD packs with 2048-byte data sectors list exception sectors");
                 }
-                if x.sectors.is_empty() || x.sectors.len() > MAX_EXCEPTIONS || x.sectors.windows(2).any(|w| w[0] >= w[1]) {
+                if x.sectors.is_empty()
+                    || x.sectors.len() > MAX_EXCEPTIONS
+                    || x.sectors.windows(2).any(|w| w[0] >= w[1])
+                {
                     bail!("the disc's exception sectors are out of order or too many");
                 }
                 for &lba in &x.sectors {
-                    let inside = disc.toc.iter().any(|t| {
-                        t.kind == TocTrackType::Data && lba + t.pregap >= t.start && lba < t.end
-                    });
+                    let inside = disc
+                        .toc
+                        .iter()
+                        .any(|t| t.kind == TocTrackType::Data && lba + t.pregap >= t.start && lba < t.end);
                     if !inside {
                         bail!("exception sector {lba} isn't in a data track");
                     }
@@ -314,7 +311,8 @@ impl Manifest {
             bail!("the disc's first track must start at sector 0");
         }
         if let Some(d) = &disc.data {
-            let sectors: u64 = disc.toc.iter().filter(|t| t.kind == TocTrackType::Data).map(TocEntry::stored_sectors).sum();
+            let sectors: u64 =
+                disc.toc.iter().filter(|t| t.kind == TocTrackType::Data).map(TocEntry::stored_sectors).sum();
             if sectors == 0 || sectors != d.sectors {
                 bail!("the data track's sectors don't match the table of contents");
             }
@@ -341,7 +339,9 @@ impl Manifest {
 
     /// Every payload path the manifest refers to.
     pub fn entry_paths(&self) -> impl Iterator<Item = &str> {
-        self.rom.iter().map(|r| r.path.as_str())
+        self.rom
+            .iter()
+            .map(|r| r.path.as_str())
             .chain(self.data.iter().map(|d| d.path.as_str()))
             .chain(self.disc.iter().filter_map(|d| d.data.as_ref()).map(|d| d.path.as_str()))
             .chain(

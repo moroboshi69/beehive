@@ -1,0 +1,58 @@
+# Builds the Beehive desktop app for macOS, Windows and Linux when a version tag
+# (v0.2.0, ...) is pushed, and publishes it as a draft GitHub release, signed for the
+# app's updater (latest.json). Publish the draft and running apps offer the update.
+#
+# Needs one repository secret: TAURI_SIGNING_PRIVATE_KEY, the contents of the updater
+# key (~/.tauri/beehive-updater.key on the maintainer's Mac). It has no password.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            args: --target aarch64-apple-darwin
+            target: aarch64-apple-darwin
+          - os: macos-latest
+            args: --target x86_64-apple-darwin
+            target: x86_64-apple-darwin
+          - os: windows-latest
+            args: ""
+            target: ""
+          - os: ubuntu-22.04
+            args: ""
+            target: ""
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+      - name: Linux libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
+        with:
+          projectPath: gui
+          tagName: ${{ github.ref_name }}
+          releaseName: Beehive ${{ github.ref_name }}
+          releaseBody: See the changes below. Running copies of Beehive offer this update when it's published.
+          releaseDraft: true
+          args: ${{ matrix.args }} --config {"bundle":{"createUpdaterArtifacts":true,"targets":"all"}}

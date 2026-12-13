@@ -37,10 +37,7 @@ impl MsuFolder {
         match games.len() {
             0 => bail!("no MSU-1 game found in {}", path.display()),
             1 => games.remove(0).map_err(|p| anyhow::anyhow!("{}", p.message)),
-            n => bail!(
-                "{} holds {n} MSU-1 games; pass one of their .msu files instead",
-                path.display()
-            ),
+            n => bail!("{} holds {n} MSU-1 games; pass one of their .msu files instead", path.display()),
         }
     }
 
@@ -129,10 +126,8 @@ pub fn find_games(dir: &Path, recursive: bool) -> Result<Vec<std::result::Result
             subdirs.sort();
             dirs.extend(subdirs.into_iter().rev());
         }
-        let msus: Vec<&PathBuf> = files
-            .iter()
-            .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("msu")))
-            .collect();
+        let msus: Vec<&PathBuf> =
+            files.iter().filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("msu"))).collect();
         if msus.is_empty() {
             let roms: Vec<&PathBuf> = files.iter().filter(|p| is_rom(p)).collect();
             if let [rom] = roms[..] {
@@ -145,7 +140,9 @@ pub fn find_games(dir: &Path, recursive: bool) -> Result<Vec<std::result::Result
             continue;
         }
         for msu in msus {
-            out.push(MsuFolder::from_msu(msu).map_err(|e| GameProblem { path: msu.clone(), message: format!("{e:#}") }));
+            out.push(
+                MsuFolder::from_msu(msu).map_err(|e| GameProblem { path: msu.clone(), message: format!("{e:#}") }),
+            );
         }
     }
     out.sort_by(|a, b| key(a).cmp(key(b)));
