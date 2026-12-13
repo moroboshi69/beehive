@@ -9,10 +9,12 @@ use sha1::{Digest, Sha1};
 use std::fs::File;
 use std::io::{BufReader, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Preset {
     /// Ogg Vorbis q4: smallest, for handhelds (~55 MB per hour of music)
     Handheld,
@@ -55,19 +57,120 @@ pub struct PackReport {
     pub tracks: usize,
 }
 
+/// What `pack_with` is doing, for a progress display. Track events arrive from worker
+/// threads in whatever order tracks finish.
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Progress {
+    /// The folder was scanned.
+    Found { rom: String, tracks: usize, has_data: bool },
+    /// Something worth telling the user that doesn't stop packing.
+    Warning { message: String },
+    /// One track finished encoding; `done` of `total` are finished.
+    Track { number: u16, source_bytes: u64, packed_bytes: u64, codec: String, done: usize, total: usize },
+    /// The data file is being compressed: `done` of `total` bytes.
+    Data { done: u64, total: u64 },
+    /// Writing the pack.
+    Writing,
+    /// Reading the new pack back to check it.
+    Verifying,
+}
+
+/// The error `pack_with` returns when its cancel flag is set. Nothing is left behind.
+#[derive(Debug)]
+pub struct Cancelled;
+
+impl std::fmt::Display for Cancelled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("cancelled")
+    }
+}
+
+impl std::error::Error for Cancelled {}
+
 struct EncodedTrack {
     entry: TrackEntry,
     bytes: Vec<u8>,
 }
 
+/// Packs a folder, printing progress to stderr (the command-line tool's output).
 pub fn pack(input: &Path, output: &Path, opts: &PackOptions) -> Result<PackReport> {
+    let data_started = AtomicBool::new(false);
+    let print = |p: Progress| match p {
+        Progress::Found { rom, tracks, has_data } => eprintln!(
+            "Found {rom} with {tracks} track(s){}",
+            if has_data { " and a data file" } else { "" }
+        ),
+        Progress::Warning { message } => eprintln!("warning: {message}"),
+        Progress::Track { number, source_bytes, packed_bytes, codec, .. } => eprintln!(
+            "  track {number:>3}: {:>8} -> {:>8}  ({codec})",
+            human(source_bytes),
+            human(packed_bytes)
+        ),
+        Progress::Data { total, .. } => {
+            if !data_started.swap(true, Ordering::Relaxed) {
+                eprintln!("Compressing data file ({})...", human(total));
+            }
+        }
+        Progress::Writing => {}
+        Progress::Verifying => eprintln!("Verifying..."),
+    };
+    pack_with(input, output, opts, &print, &AtomicBool::new(false))
+}
+
+/// Packs a folder, reporting what it's doing to `progress` (called from several threads)
+/// and stopping with [`Cancelled`] soon after `cancel` is set. On cancel or any error
+/// before the pack is written, no output file is left behind.
+pub fn pack_with(
+    input: &Path,
+    output: &Path,
+    opts: &PackOptions,
+    progress: &(dyn Fn(Progress) + Sync),
+    cancel: &AtomicBool,
+) -> Result<PackReport> {
+    let partial = output.with_extension("hive.partial");
+    let result = pack_inner(input, output, &partial, opts, progress, cancel);
+    if let Err(e) = &result {
+        // A pack that failed verification is kept for inspection; anything else is removed.
+        if e.downcast_ref::<VerifyFailed>().is_none() {
+            let _ = std::fs::remove_file(&partial);
+        }
+    }
+    result
+}
+
+#[derive(Debug)]
+struct VerifyFailed;
+
+impl std::fmt::Display for VerifyFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the new pack failed verification (left as .hive.partial)")
+    }
+}
+
+impl std::error::Error for VerifyFailed {}
+
+fn check(cancel: &AtomicBool) -> Result<()> {
+    if cancel.load(Ordering::Relaxed) { Err(Cancelled.into()) } else { Ok(()) }
+}
+
+fn pack_inner(
+    input: &Path,
+    output: &Path,
+    partial: &Path,
+    opts: &PackOptions,
+    progress: &(dyn Fn(Progress) + Sync),
+    cancel: &AtomicBool,
+) -> Result<PackReport> {
     let folder = MsuFolder::scan(input)?;
-    eprintln!(
-        "Found {} with {} track(s){}",
-        folder.rom.file_name().unwrap().to_string_lossy(),
-        folder.tracks.len(),
-        if folder.data.is_some() { " and a data file" } else { "" }
-    );
+    progress(Progress::Found {
+        rom: folder.rom.file_name().unwrap().to_string_lossy().into_owned(),
+        tracks: folder.tracks.len(),
+        has_data: folder.data.is_some(),
+    });
+    for message in &folder.warnings {
+        progress(Progress::Warning { message: message.clone() });
+    }
 
     let mut original_bytes = 0u64;
 
@@ -95,29 +198,44 @@ pub fn pack(input: &Path, output: &Path, opts: &PackOptions) -> Result<PackRepor
     // TODO: spill to temp files so very large archival packs don't need lots of RAM.
     let codec = opts.audio.unwrap_or_else(|| opts.preset.codec());
     let quality = opts.preset.vorbis_quality();
+    let total = folder.tracks.len();
+    let done = AtomicUsize::new(0);
     let encoded: Vec<EncodedTrack> = folder
         .tracks
         .par_iter()
         .map(|(number, path)| -> Result<EncodedTrack> {
+            check(cancel)?;
             let mut track = PcmTrack::read(path)?;
+            if track.stray_bytes > 0 {
+                progress(Progress::Warning {
+                    message: format!(
+                        "track {number}: audio ends with {} stray byte(s); ignoring them",
+                        track.stray_bytes
+                    ),
+                });
+            }
             let frames = track.frames();
             let track_codec = if frames == 0 { AudioCodec::Pcm } else { codec };
             if frames > 0 && track.loop_start >= frames {
-                eprintln!(
-                    "warning: track {number}: loop point {} is past the end ({frames} frames); using 0",
-                    track.loop_start
-                );
+                progress(Progress::Warning {
+                    message: format!(
+                        "track {number}: loop point {} is past the end ({frames} frames); using 0",
+                        track.loop_start
+                    ),
+                });
                 track.loop_start = 0;
             }
             let bytes = audio::encode(&track, track_codec, quality, *number as i32)
                 .with_context(|| format!("encoding track {number}"))?;
             let source_len = std::fs::metadata(path)?.len();
-            eprintln!(
-                "  track {number:>3}: {:>8} -> {:>8}  ({})",
-                human(source_len),
-                human(bytes.len() as u64),
-                track_codec.extension()
-            );
+            progress(Progress::Track {
+                number: *number,
+                source_bytes: source_len,
+                packed_bytes: bytes.len() as u64,
+                codec: track_codec.extension().to_string(),
+                done: done.fetch_add(1, Ordering::Relaxed) + 1,
+                total,
+            });
             Ok(EncodedTrack {
                 entry: TrackEntry {
                     number: *number,
@@ -147,9 +265,10 @@ pub fn pack(input: &Path, output: &Path, opts: &PackOptions) -> Result<PackRepor
     manifest.validate()?;
 
     // Write to a temporary name; it only becomes the real output after verifying.
-    let partial = output.with_extension("hive.partial");
+    check(cancel)?;
+    progress(Progress::Writing);
     {
-        let file = File::create(&partial).with_context(|| format!("can't create {}", partial.display()))?;
+        let file = File::create(partial).with_context(|| format!("can't create {}", partial.display()))?;
         let mut zip = ZipWriter::new(std::io::BufWriter::new(file));
         let stored = |large: bool| {
             SimpleFileOptions::default()
@@ -170,8 +289,13 @@ pub fn pack(input: &Path, output: &Path, opts: &PackOptions) -> Result<PackRepor
             let mut input = BufReader::new(File::open(path)?);
             match entry.codec {
                 DataCodec::ZstdSeekable => {
-                    eprintln!("Compressing data file ({})...", human(entry.size));
-                    seekable::compress(input, &mut zip, opts.zstd_level, seekable::DEFAULT_FRAME_SIZE)?;
+                    let total = entry.size;
+                    progress(Progress::Data { done: 0, total });
+                    seekable::compress_with(input, &mut zip, opts.zstd_level, seekable::DEFAULT_FRAME_SIZE, |done| {
+                        check(cancel)?;
+                        progress(Progress::Data { done, total });
+                        Ok(())
+                    })?;
                 }
                 DataCodec::Raw => {
                     std::io::copy(&mut input, &mut zip)?;
@@ -186,9 +310,10 @@ pub fn pack(input: &Path, output: &Path, opts: &PackOptions) -> Result<PackRepor
         zip.finish()?.flush()?;
     }
 
-    eprintln!("Verifying...");
-    crate::verify::verify(&partial).context("the new pack failed verification (left as .hive.partial)")?;
-    std::fs::rename(&partial, output)?;
+    check(cancel)?;
+    progress(Progress::Verifying);
+    crate::verify::verify(partial).map_err(|e| e.context(VerifyFailed))?;
+    std::fs::rename(partial, output)?;
 
     Ok(PackReport {
         output: output.to_path_buf(),

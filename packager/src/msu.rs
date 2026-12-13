@@ -19,6 +19,8 @@ pub struct MsuFolder {
     pub data: Option<PathBuf>,
     /// Tracks sorted by number.
     pub tracks: Vec<(u16, PathBuf)>,
+    /// Things worth telling the user that don't stop packing.
+    pub warnings: Vec<String>,
 }
 
 impl MsuFolder {
@@ -49,6 +51,7 @@ impl MsuFolder {
 
         let mut data = None;
         let mut tracks = Vec::new();
+        let mut warnings = Vec::new();
         let prefix = format!("{base_name}-");
         for path in &files {
             let name = path.file_name().unwrap().to_string_lossy();
@@ -61,7 +64,7 @@ impl MsuFolder {
             let Some(num) = stem.strip_prefix(&prefix) else { continue };
             match num.parse::<u16>() {
                 Ok(n) => tracks.push((n, path.clone())),
-                Err(_) => eprintln!("warning: skipping {name}: not a valid track number"),
+                Err(_) => warnings.push(format!("skipping {name}: not a valid track number")),
             }
         }
         tracks.sort_by_key(|(n, _)| *n);
@@ -71,12 +74,12 @@ impl MsuFolder {
                 && !tracks.iter().any(|(_, t)| t == p)
         });
         if stray_pcm {
-            eprintln!(
-                "warning: some .pcm files don't match the ROM name \"{base_name}-N.pcm\" and were ignored"
-            );
+            warnings.push(format!(
+                "some .pcm files don't match the ROM name \"{base_name}-N.pcm\" and were ignored"
+            ));
         }
 
-        Ok(Self { base_name, rom, data, tracks })
+        Ok(Self { base_name, rom, data, tracks, warnings })
     }
 }
 
@@ -85,6 +88,8 @@ pub struct PcmTrack {
     pub loop_start: u64,
     /// Interleaved signed 16-bit samples (L, R, L, R, ...).
     pub samples: Vec<i16>,
+    /// Bytes after the last whole sample frame, dropped when parsing.
+    pub stray_bytes: usize,
 }
 
 impl PcmTrack {
@@ -103,15 +108,10 @@ impl PcmTrack {
         }
         let loop_start = u32::from_le_bytes(bytes[4..8].try_into().unwrap()) as u64;
         let mut body = &bytes[PCM_HEADER..];
-        if body.len() % FRAME_BYTES != 0 {
-            eprintln!(
-                "warning: audio ends with {} stray byte(s); ignoring them",
-                body.len() % FRAME_BYTES
-            );
-            body = &body[..body.len() - body.len() % FRAME_BYTES];
-        }
+        let stray_bytes = body.len() % FRAME_BYTES;
+        body = &body[..body.len() - stray_bytes];
         let samples = body.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect();
-        Ok(Self { loop_start, samples })
+        Ok(Self { loop_start, samples, stray_bytes })
     }
 
     /// The original file bytes (header + audio), as stored for the `pcm` codec.

@@ -21,7 +21,20 @@ const FOOTER_LEN: usize = 9;
 pub const DEFAULT_FRAME_SIZE: usize = 256 * 1024;
 
 /// Compresses `input` into `out` in the seekable format. Returns compressed bytes written.
-pub fn compress(mut input: impl Read, mut out: impl Write, level: i32, frame_size: usize) -> Result<u64> {
+pub fn compress(input: impl Read, out: impl Write, level: i32, frame_size: usize) -> Result<u64> {
+    compress_with(input, out, level, frame_size, |_| Ok(()))
+}
+
+/// Like [`compress`], calling `progress` with the input bytes consumed so far after each
+/// frame; an error from it stops compression and is returned.
+pub fn compress_with(
+    mut input: impl Read,
+    mut out: impl Write,
+    level: i32,
+    frame_size: usize,
+    mut progress: impl FnMut(u64) -> Result<()>,
+) -> Result<u64> {
+    let mut consumed = 0u64;
     let mut table: Vec<(u32, u32)> = Vec::new();
     let mut buf = vec![0u8; frame_size];
     let mut written = 0u64;
@@ -35,6 +48,8 @@ pub fn compress(mut input: impl Read, mut out: impl Write, level: i32, frame_siz
         out.write_all(&frame)?;
         written += frame.len() as u64;
         table.push((frame.len() as u32, n as u32));
+        consumed += n as u64;
+        progress(consumed)?;
         if n < frame_size {
             break;
         }
