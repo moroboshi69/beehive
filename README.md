@@ -11,19 +11,27 @@ real hardware, and only the emulator's storage backend is different.
 
 ## Status
 
-Early design. Nothing is usable yet.
+The packager works. The emulator core that plays `.hive` files is not started yet.
 
 - [x] Container format spec, draft: [SPEC.md](SPEC.md)
-- [ ] `beehive` packager (command-line tool, written in Rust)
+- [x] `beehive` packager, command-line tool (in [packager/](packager/))
+  - todo: write LOOPSTART tags into FLAC files (Vorbis already has them)
+  - todo: spill encoded tracks to disk instead of RAM for huge archival packs
 - [ ] snes9x libretro core fork that reads `.hive` files
 - [ ] Desktop GUI for the packager
 
-## Planned usage
+## Building and using the packager
 
 ```sh
-beehive pack ./MyGame --preset handheld     # writes MyGame.hive
-beehive verify MyGame.hive
+cd packager
+cargo build --release
+./target/release/beehive make-test-pack /tmp/fake-game   # fake game for testing
+./target/release/beehive pack /tmp/fake-game -p handheld  # writes /tmp/beehive-test.hive
+./target/release/beehive info /tmp/beehive-test.hive
+./target/release/beehive verify /tmp/beehive-test.hive
 ```
+
+`pack` always verifies the new file before keeping it.
 
 Presets: `handheld` (Vorbis q4), `balanced` (Vorbis q6), `archival` (FLAC).
 

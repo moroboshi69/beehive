@@ -67,7 +67,7 @@ UTF-8 JSON. Unknown fields must be ignored (so the format can grow without break
       "codec": "vorbis",
       "samples": 7938000,
       "loop": 441000,
-      "source_sha1": "…sha1 of the original .pcm file…"
+      "audio_sha1": "…sha1 of the original audio samples…"
     },
     {
       "number": 2,
@@ -93,7 +93,7 @@ UTF-8 JSON. Unknown fields must be ignored (so the format can grow without break
 | `tracks[].codec` | `"pcm"`, `"flac"` or `"vorbis"`. (`"opus"` reserved for later.) |
 | `tracks[].samples` | Length in **sample frames** (one frame = left + right), at 44100 Hz. Authoritative: the decoder output is truncated or zero-padded to exactly this many frames. |
 | `tracks[].loop` | Loop start in sample frames, copied from the original PCM header. `0 ≤ loop < samples`. |
-| `tracks[].source_sha1` | Optional. Lets tools check a pack was built from a known PCM. |
+| `tracks[].audio_sha1` | Optional. SHA-1 of the original audio as interleaved s16le samples, i.e. the `.pcm` file minus its 8-byte header. For lossless codecs (`pcm`, `flac`) the decoded track must match it exactly; for `vorbis` it identifies the source. |
 
 A track number that isn't listed behaves exactly like a missing `.pcm` file on hardware: the
 MSU-1 status register reports "track missing".

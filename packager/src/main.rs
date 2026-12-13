@@ -1,0 +1,93 @@
+use anyhow::Result;
+use beehive::pack::{human, pack, PackOptions, Preset};
+use clap::{Parser, Subcommand};
+use std::path::PathBuf;
+
+/// Pack MSU-1 games into single compressed .hive files.
+#[derive(Parser)]
+#[command(version)]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Pack an MSU-1 game folder (ROM + .msu + -N.pcm files) into a .hive file
+    Pack {
+        /// Folder holding the game's files
+        input: PathBuf,
+        /// Output file (default: <rom name>.hive next to the folder)
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+        /// Audio quality preset
+        #[arg(short, long, value_enum, default_value_t = Preset::Handheld)]
+        preset: Preset,
+        /// zstd compression level for the data file (1-22; higher = smaller but slower)
+        #[arg(long, default_value_t = 19)]
+        zstd_level: i32,
+        /// Title to store in the manifest (default: the ROM's file name)
+        #[arg(long)]
+        title: Option<String>,
+    },
+    /// Check that a .hive file is intact and matches its manifest
+    Verify { file: PathBuf },
+    /// Show what's inside a .hive file
+    Info { file: PathBuf },
+    /// Generate a small fake MSU-1 game folder for testing (test tones, not a real game)
+    MakeTestPack { dir: PathBuf },
+}
+
+fn main() -> Result<()> {
+    match Cli::parse().command {
+        Command::Pack { input, output, preset, zstd_level, title } => {
+            let output = match output {
+                Some(o) => o,
+                None => {
+                    let folder = beehive::msu::MsuFolder::scan(&input)?;
+                    let parent = input.canonicalize()?.parent().map(PathBuf::from).unwrap_or_default();
+                    parent.join(format!("{}.hive", folder.base_name))
+                }
+            };
+            let report = pack(&input, &output, &PackOptions { preset, zstd_level, title })?;
+            println!(
+                "Wrote {} ({} tracks): {} -> {} ({:.1}% of original)",
+                report.output.display(),
+                report.tracks,
+                human(report.original_bytes),
+                human(report.packed_bytes),
+                report.packed_bytes as f64 * 100.0 / report.original_bytes.max(1) as f64
+            );
+        }
+        Command::Verify { file } => {
+            let m = beehive::verify::verify(&file)?;
+            println!("OK: {} ({} tracks) verified", m.title.as_deref().unwrap_or("untitled"), m.tracks.len());
+        }
+        Command::Info { file } => {
+            let (_, m) = beehive::verify::open(&file)?;
+            println!("Title:   {}", m.title.as_deref().unwrap_or("-"));
+            println!("Made by: {}", m.created_by.as_deref().unwrap_or("-"));
+            println!("ROM:     {} (sha1 {})", m.rom.path, m.rom.sha1);
+            match &m.data {
+                Some(d) => println!("Data:    {} ({}, {:?})", d.path, human(d.size), d.codec),
+                None => println!("Data:    none"),
+            }
+            println!("Tracks:  {}", m.tracks.len());
+            for t in &m.tracks {
+                let secs = t.samples as f64 / 44_100.0;
+                println!(
+                    "  {:>5}  {:<7} {:>7.1}s  loop at {:.2}s",
+                    t.number,
+                    t.codec.extension(),
+                    secs,
+                    t.loop_start as f64 / 44_100.0
+                );
+            }
+        }
+        Command::MakeTestPack { dir } => {
+            beehive::testpack::generate(&dir)?;
+            println!("Created a fake MSU-1 game in {}", dir.display());
+        }
+    }
+    Ok(())
+}
