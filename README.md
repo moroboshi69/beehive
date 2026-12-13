@@ -17,7 +17,7 @@ The packager works. The emulator core that plays `.hive` files is not started ye
 - [x] `beehive` packager, command-line tool (in [packager/](packager/))
   - todo: write LOOPSTART tags into FLAC files (Vorbis already has them)
   - todo: spill encoded tracks to disk instead of RAM for huge archival packs
-- [ ] snes9x libretro core fork that reads `.hive` files (milestones 1–2 of 5 done: boots packs, reads zstd data files): [plan](docs/CORE_PLAN.md), fork at [moroboshi69/snes9x-beehive](https://github.com/moroboshi69/snes9x-beehive) (branch `beehive`)
+- [ ] snes9x libretro core fork that reads `.hive` files (milestones 1–3 of 5 done: boots packs, zstd data files, FLAC tracks): [plan](docs/CORE_PLAN.md), fork at [moroboshi69/snes9x-beehive](https://github.com/moroboshi69/snes9x-beehive) (branch `beehive`)
 - [ ] Desktop GUI for the packager
 
 ## Building and using the packager
