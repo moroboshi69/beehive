@@ -1,0 +1,13 @@
+# Rust build output
+target/
+
+# macOS
+.DS_Store
+
+# Test media: never commit game files
+*.sfc
+*.smc
+*.msu
+*.pcm
+*.hive
+test-packs/
