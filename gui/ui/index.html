@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Beehive</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="bar">
+  <div class="brand">
+    <svg class="logo" viewBox="0 0 64 64" aria-hidden="true">
+      <rect x="2" y="2" width="60" height="60" rx="13" fill="#2b2219"/>
+      <g fill="#f5b301">
+        <path d="M32 14.5l7.5 4.3v8.7L32 31.8l-7.5-4.3v-8.7z" opacity=".85"/>
+        <path d="M23.5 29.2l7.5 4.3v8.7l-7.5 4.3-7.5-4.3v-8.7z"/>
+        <path d="M40.5 29.2l7.5 4.3v8.7l-7.5 4.3-7.5-4.3v-8.7z" opacity=".7"/>
+      </g>
+    </svg>
+    <div>
+      <h1>Beehive</h1>
+      <p class="tagline">Pack MSU-1 games into single .hive files</p>
+    </div>
+  </div>
+  <button id="check-hive" class="ghost">Check a .hive…</button>
+</header>
+
+<main>
+  <!-- Source: empty state -->
+  <section id="source-empty" class="drop" tabindex="-1">
+    <div class="drop-inner">
+      <svg class="drop-icon" viewBox="0 0 48 48" aria-hidden="true"><path d="M6 14a4 4 0 0 1 4-4h9l4 4h15a4 4 0 0 1 4 4v18a4 4 0 0 1-4 4H10a4 4 0 0 1-4-4z" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linejoin="round"/><path d="M24 20v12m-5-5l5 5 5-5" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <p class="drop-title">Drop a game folder or an .msu file here</p>
+      <p class="drop-sub">Every .msu becomes its own .hive, with its ROM and tracks.</p>
+      <div class="row gap">
+        <button id="pick-folder" class="primary">Choose folder…</button>
+        <button id="pick-msu">Choose .msu file…</button>
+      </div>
+      <label class="check"><input type="checkbox" class="recursive"> Include subfolders</label>
+    </div>
+  </section>
+
+  <!-- Source chosen -->
+  <section id="source-set" class="card hidden">
+    <div class="card-head">
+      <h2>Source</h2>
+      <label class="check"><input type="checkbox" class="recursive"> Include subfolders</label>
+    </div>
+    <div class="path-row">
+      <span class="path" id="source-path"></span>
+      <button id="change-source" class="small">Change…</button>
+    </div>
+  </section>
+
+  <section id="games-card" class="card hidden">
+    <div class="card-head">
+      <label class="check select-all"><input type="checkbox" id="select-all"> <h2 id="games-title">Games</h2></label>
+      <span class="muted" id="games-total"></span>
+    </div>
+    <ul id="games" class="games"></ul>
+    <div id="no-games" class="empty hidden">
+      <p><strong>No MSU-1 games found here.</strong></p>
+      <p class="muted">A game is an .msu file with a ROM of the same name (.sfc or .smc) and its tracks named like <code>Game-1.pcm</code>. Games in subfolders need “Include subfolders”.</p>
+    </div>
+    <details id="problems" class="problems hidden">
+      <summary id="problems-title"></summary>
+      <ul id="problems-list"></ul>
+    </details>
+  </section>
+
+  <section id="output-card" class="card hidden">
+    <div class="card-head"><h2>Output</h2></div>
+    <div class="presets" role="radiogroup" aria-label="Audio quality">
+      <label class="preset"><input type="radio" name="preset" value="handheld" checked>
+        <span class="preset-name">Handheld</span><span class="preset-desc">Vorbis · smallest</span><span class="preset-size" data-preset="handheld"></span></label>
+      <label class="preset"><input type="radio" name="preset" value="balanced">
+        <span class="preset-name">Balanced</span><span class="preset-desc">Vorbis · higher quality</span><span class="preset-size" data-preset="balanced"></span></label>
+      <label class="preset"><input type="radio" name="preset" value="archival">
+        <span class="preset-name">Archival</span><span class="preset-desc">FLAC · lossless</span><span class="preset-size" data-preset="archival"></span></label>
+    </div>
+    <div class="dest">
+      <span class="dest-label">Save packs to</span>
+      <div class="path-row">
+        <span class="path" id="dest-path"></span>
+        <button id="pick-dest" class="small">Choose…</button>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer id="footer" class="footer hidden">
+  <div class="footer-info">
+    <div id="footer-text"></div>
+    <div id="overall" class="meter hidden"><div class="meter-fill" id="overall-fill"></div></div>
+  </div>
+  <div class="row gap" id="footer-actions">
+    <button id="reveal" class="hidden">Show in Finder</button>
+    <button id="cancel" class="hidden">Cancel</button>
+    <button id="pack" class="primary">Pack</button>
+  </div>
+</footer>
+
+<div id="toast" class="toast hidden" role="status"></div>
+<div id="drag-veil" class="veil hidden"><p>Drop to scan</p></div>
+
+<script src="app.js"></script>
+</body>
+</html>

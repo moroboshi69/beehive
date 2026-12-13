@@ -18,13 +18,12 @@ The packager works, and the emulator core plays `.hive` packs (zstd data, FLAC a
   - todo: write LOOPSTART tags into FLAC files (Vorbis already has them)
   - todo: spill encoded tracks to disk instead of RAM for huge archival packs
 - [x] snes9x libretro core fork that reads `.hive` files (all 5 milestones done; 60 fps on an RK3326 handheld): [plan](docs/CORE_PLAN.md), fork at [moroboshi69/snes9x-beehive](https://github.com/moroboshi69/snes9x-beehive) (branch `beehive`)
-- [ ] Desktop GUI for the packager
+- [x] Desktop app for the packager, for many games at once (in [gui/](gui/))
 
 ## Building and using the packager
 
 ```sh
-cd packager
-cargo build --release
+cargo build --release -p beehive
 ./target/release/beehive make-test-pack /tmp/fake-game   # fake game for testing
 ./target/release/beehive pack /tmp/fake-game -p handheld  # writes /tmp/beehive-test.hive
 ./target/release/beehive info /tmp/beehive-test.hive
@@ -34,6 +33,29 @@ cargo build --release
 `pack` always verifies the new file before keeping it.
 
 Presets: `handheld` (Vorbis q4), `balanced` (Vorbis q6), `archival` (FLAC).
+
+`pack` takes a game's folder or its `.msu` file.
+
+## The desktop app
+
+The Beehive app packs many games in one go. Choose (or drop onto the window) a folder or an
+`.msu` file. Every `.msu` it finds is one game: that game's ROM (same name, `.sfc` or `.smc`)
+and its `-N.pcm` tracks become one `.hive` in the destination folder you pick. "Include
+subfolders" also searches the folders inside. Each game shows its track count, music length
+and an estimate of the pack size for the chosen preset; untick any you don't want. Files
+that can't be used (an `.msu` with no ROM next to it, say) are listed with the reason.
+
+Dropping a `.hive` on the window checks it, like `beehive verify`.
+
+Build it (needs Rust and the Tauri CLI: `cargo install tauri-cli --version "^2"`):
+
+```sh
+cargo run -p beehive-gui      # run it from source
+gui/make_dmg.sh               # target/release/bundle/macos/Beehive.app and a .dmg
+```
+
+The app isn't signed with an Apple Developer ID, so on another Mac the first launch needs
+right-click → Open.
 
 ## Scope
 

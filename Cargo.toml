@@ -1,0 +1,11 @@
+[workspace]
+members = ["packager", "gui"]
+resolver = "3"
+
+# Development builds of the app still encode audio at full speed: optimise the
+# libraries (encoders, zstd) and the packager even when the app itself is a debug build.
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.dev.package.beehive]
+opt-level = 3

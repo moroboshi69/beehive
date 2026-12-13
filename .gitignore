@@ -11,3 +11,6 @@ target/
 *.pcm
 *.hive
 test-packs/
+
+# Local preview config
+.claude/launch.json
