@@ -1,4 +1,5 @@
 use anyhow::Result;
+use beehive::manifest::{AudioCodec, DataCodec};
 use beehive::pack::{human, pack, PackOptions, Preset};
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
@@ -23,6 +24,12 @@ enum Command {
         /// Audio quality preset
         #[arg(short, long, value_enum, default_value_t = Preset::Handheld)]
         preset: Preset,
+        /// Override the preset's audio codec (pcm = uncompressed, for testing)
+        #[arg(long, value_enum)]
+        audio: Option<AudioCodec>,
+        /// How to store the .msu data file (raw = uncompressed, for testing)
+        #[arg(long, value_enum, default_value_t = DataCodec::ZstdSeekable)]
+        data: DataCodec,
         /// zstd compression level for the data file (1-22; higher = smaller but slower)
         #[arg(long, default_value_t = 19)]
         zstd_level: i32,
@@ -40,7 +47,7 @@ enum Command {
 
 fn main() -> Result<()> {
     match Cli::parse().command {
-        Command::Pack { input, output, preset, zstd_level, title } => {
+        Command::Pack { input, output, preset, audio, data, zstd_level, title } => {
             let output = match output {
                 Some(o) => o,
                 None => {
@@ -49,7 +56,7 @@ fn main() -> Result<()> {
                     parent.join(format!("{}.hive", folder.base_name))
                 }
             };
-            let report = pack(&input, &output, &PackOptions { preset, zstd_level, title })?;
+            let report = pack(&input, &output, &PackOptions { preset, audio, data, zstd_level, title })?;
             println!(
                 "Wrote {} ({} tracks): {} -> {} ({:.1}% of original)",
                 report.output.display(),

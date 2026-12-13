@@ -40,6 +40,10 @@ impl Preset {
 
 pub struct PackOptions {
     pub preset: Preset,
+    /// Overrides the preset's audio codec (e.g. `pcm` for uncompressed test packs).
+    pub audio: Option<AudioCodec>,
+    /// How to store the data file.
+    pub data: DataCodec,
     pub zstd_level: i32,
     pub title: Option<String>,
 }
@@ -78,14 +82,18 @@ pub fn pack(input: &Path, output: &Path, opts: &PackOptions) -> Result<PackRepor
         Some(path) => {
             let (size, sha1) = hash_file(path)?;
             original_bytes += size;
-            Some(DataEntry { path: "data.msu.zst".into(), codec: DataCodec::ZstdSeekable, size, sha1 })
+            let entry_path = match opts.data {
+                DataCodec::ZstdSeekable => "data.msu.zst",
+                DataCodec::Raw => "data.msu",
+            };
+            Some(DataEntry { path: entry_path.into(), codec: opts.data, size, sha1 })
         }
         None => None,
     };
 
     // Tracks: encode in parallel. Results are kept in memory until written.
     // TODO: spill to temp files so very large archival packs don't need lots of RAM.
-    let codec = opts.preset.codec();
+    let codec = opts.audio.unwrap_or_else(|| opts.preset.codec());
     let quality = opts.preset.vorbis_quality();
     let encoded: Vec<EncodedTrack> = folder
         .tracks
@@ -158,10 +166,17 @@ pub fn pack(input: &Path, output: &Path, opts: &PackOptions) -> Result<PackRepor
         zip.write_all(&rom_bytes)?;
 
         if let (Some(entry), Some(path)) = (&manifest.data, &folder.data) {
-            eprintln!("Compressing data file ({})...", human(entry.size));
             zip.start_file(&entry.path, stored(entry.size >= LARGE))?;
-            let input = BufReader::new(File::open(path)?);
-            seekable::compress(input, &mut zip, opts.zstd_level, seekable::DEFAULT_FRAME_SIZE)?;
+            let mut input = BufReader::new(File::open(path)?);
+            match entry.codec {
+                DataCodec::ZstdSeekable => {
+                    eprintln!("Compressing data file ({})...", human(entry.size));
+                    seekable::compress(input, &mut zip, opts.zstd_level, seekable::DEFAULT_FRAME_SIZE)?;
+                }
+                DataCodec::Raw => {
+                    std::io::copy(&mut input, &mut zip)?;
+                }
+            }
         }
 
         for t in &encoded {
