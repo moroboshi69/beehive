@@ -7,6 +7,9 @@ Track 3: 0.6 s of 660 Hz, with a 0.5 s pregap stored in the image (INDEX 00), fi
          a distinct 110 Hz tone so a test can tell if it leaks into the track.
 Track 4: 1.3 s of a two-tone chord, no pregap.
 
+Also makes test-disc-audio.chd, laid out like real MSU-MD discs, which are
+often audio only: track 1 is 0.4 s of 220 Hz, track 2 is 0.8 s of 880 Hz.
+
 Needs chdman (MAME tools). Usage: make_test_disc.py OUTDIR
 """
 import math, os, struct, subprocess, sys
@@ -65,3 +68,19 @@ open(os.path.join(out, "test-disc.cue"), "w").write(cue)
 subprocess.run(["chdman", "createcd", "-f", "-i", os.path.join(out, "test-disc.cue"),
                 "-o", os.path.join(out, "test-disc.chd")], check=True, stdout=subprocess.DEVNULL)
 print(os.path.join(out, "test-disc.chd"))
+
+# Audio only, like most real MSU-MD discs.
+a1 = tone(0.4, [220.0])
+a2 = tone(0.8, [880.0])
+open(os.path.join(out, "a1.bin"), "wb").write(a1)
+open(os.path.join(out, "a2.bin"), "wb").write(a2)
+open(os.path.join(out, "test-disc-audio.cue"), "w").write('''FILE "a1.bin" BINARY
+  TRACK 01 AUDIO
+    INDEX 01 00:00:00
+FILE "a2.bin" BINARY
+  TRACK 02 AUDIO
+    INDEX 01 00:00:00
+''')
+subprocess.run(["chdman", "createcd", "-f", "-i", os.path.join(out, "test-disc-audio.cue"),
+                "-o", os.path.join(out, "test-disc-audio.chd")], check=True, stdout=subprocess.DEVNULL)
+print(os.path.join(out, "test-disc-audio.chd"))

@@ -34,7 +34,7 @@ impl MdGame {
     pub fn open(path: &Path) -> Result<MdGame> {
         let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
         let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-        let dir = path.parent().unwrap_or(Path::new("."));
+        let dir = crate::msu::folder_of(path);
         let (rom, chd) = if ext == "chd" {
             let rom = ROM_EXTENSIONS
                 .iter()
@@ -81,7 +81,7 @@ pub fn is_md_rom(path: &Path) -> bool {
     let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
     ROM_EXTENSIONS.contains(&ext.as_str())
         && path.file_stem().is_some_and(|stem| {
-            sibling(path.parent().unwrap_or(Path::new(".")), &stem.to_string_lossy(), "chd").is_some()
+            sibling(crate::msu::folder_of(path), &stem.to_string_lossy(), "chd").is_some()
         })
 }
 
@@ -135,27 +135,29 @@ fn pack_inner(
 
     let tracks_dir = TrackDir::create(output)?;
 
-    // Data track, straight into a file.
-    let data_track = game.toc.data_track();
-    let TrackKind::Data { sector_size, mode } = data_track.kind else { unreachable!("read_toc checks track 1") };
+    // Data track, if the disc has one, straight into a file.
     let data_file = tracks_dir.0.join("data.bin");
-    let mut data_hash = Sha1::new();
-    {
-        let mut out = BufWriter::new(File::create(&data_file)?);
-        let mut chd = disc::open_chd(&game.chd)?;
-        disc::read_data_track(&mut chd, data_track, |sector| {
-            data_hash.update(sector);
-            out.write_all(sector)?;
-            Ok(())
-        })?;
-        out.flush()?;
-    }
-    let disc_data = DiscData {
-        path: "disc/data.bin".into(),
-        sector_size,
-        mode,
-        sectors: data_track.sectors(),
-        sha1: hex::encode(data_hash.finalize()),
+    let disc_data = match game.toc.data_track() {
+        None => None,
+        Some(data_track) => {
+            let TrackKind::Data { sector_size, mode } = data_track.kind else { unreachable!("data_track is data") };
+            let mut data_hash = Sha1::new();
+            let mut out = BufWriter::new(File::create(&data_file)?);
+            let mut chd = disc::open_chd(&game.chd)?;
+            disc::read_data_track(&mut chd, data_track, |sector| {
+                data_hash.update(sector);
+                out.write_all(sector)?;
+                Ok(())
+            })?;
+            out.flush()?;
+            Some(DiscData {
+                path: "disc/data.bin".into(),
+                sector_size,
+                mode,
+                sectors: data_track.sectors(),
+                sha1: hex::encode(data_hash.finalize()),
+            })
+        }
     };
 
     // Audio tracks: each worker opens its own reader on the CD image.
@@ -240,9 +242,11 @@ fn pack_inner(
         zip.write_all(serde_json::to_string_pretty(&manifest)?.as_bytes())?;
         zip.start_file(&manifest.rom.path, stored(false))?;
         zip.write_all(&rom_bytes)?;
-        let data_len = std::fs::metadata(&data_file)?.len();
-        zip.start_file("disc/data.bin", stored(data_len >= LARGE))?;
-        std::io::copy(&mut File::open(&data_file)?, &mut zip)?;
+        if let Some(d) = &manifest.disc.as_ref().unwrap().data {
+            let data_len = std::fs::metadata(&data_file)?.len();
+            zip.start_file(&d.path, stored(data_len >= LARGE))?;
+            std::io::copy(&mut File::open(&data_file)?, &mut zip)?;
+        }
         for t in &encoded {
             check(cancel)?;
             zip.start_file(&t.entry.path, stored(t.len >= LARGE))?;

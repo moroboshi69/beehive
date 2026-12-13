@@ -1,8 +1,12 @@
 # Beehive
 
-Beehive packs an SNES MSU-1 game (the ROM, the `.msu` data file and all its `.pcm` audio
-tracks) into a single compressed **`.hive`** file, for an emulation-only fork of the snes9x
-libretro core.
+Beehive packs a game with streamed audio into a single compressed **`.hive`** file, for
+emulation-only forks of two libretro cores:
+
+- **SNES MSU-1** games (the ROM, the `.msu` data file and all its `.pcm` audio tracks), played
+  by [Snes9x Beehive](https://github.com/moroboshi69/snes9x-beehive).
+- **Mega Drive MSU-MD** games (the `.md` ROM and its `.chd` CD image of music), played by
+  [Genesis Plus GX Beehive](https://github.com/moroboshi69/genesis-plus-gx-beehive).
 
 MSU-1 packs are often 1–2 GB of uncompressed PCM audio. With lossy audio (Ogg Vorbis) a
 `.hive` is usually ~100 MB per game; with lossless audio (FLAC) it's about half the
@@ -17,6 +21,8 @@ The packager works, and the emulator core plays `.hive` packs (zstd data, FLAC a
 - [x] `beehive` packager, command-line tool (in [packager/](packager/))
 - [x] snes9x libretro core fork that reads `.hive` files (all 5 milestones done; 60 fps on an RK3326 handheld): [plan](docs/CORE_PLAN.md), fork at [moroboshi69/snes9x-beehive](https://github.com/moroboshi69/snes9x-beehive) (branch `beehive`)
 - [x] Desktop app for the packager, for many games at once (in [gui/](gui/))
+- [x] MSU-MD packs (`.md` + `.chd`): packager, spec ([SPEC.md §9](SPEC.md)), and a Genesis Plus GX fork that plays them, at [moroboshi69/genesis-plus-gx-beehive](https://github.com/moroboshi69/genesis-plus-gx-beehive) (branch `beehive`)
+- [ ] Desktop app: MSU-MD games
 
 ## Building and using the packager
 
@@ -36,7 +42,23 @@ so memory use no longer grows with the size of the pack (an archival F-Zero pack
 
 Presets: `handheld` (Vorbis q4), `balanced` (Vorbis q6), `archival` (FLAC).
 
-`pack` takes a game's folder or its `.msu` file.
+`pack` takes a game's folder, its `.msu` file, or for MSU-MD its `.md` or `.chd` file.
+
+## MSU-MD (Mega Drive)
+
+```sh
+./target/release/beehive pack "Sonic The Hedgehog (USA, Europe) (MSU-MD).md"
+```
+
+The `.md` and the `.chd` with the same name become one `.hive`: the ROM goes in as-is and
+every CD audio track becomes Ogg Vorbis (`handheld` or `balanced`; Genesis Plus GX has no FLAC
+decoder, so `archival` is refused). The disc's table of contents goes in the manifest, so the
+core presents exactly the same disc. Most MSU-MD discs are audio only; a data track, if
+there is one, is kept as-is.
+
+To play a pack, load it with the Genesis Plus GX Beehive core. Like any MSU-MD game it needs
+a Sega CD BIOS (`bios_CD_U.bin`, `bios_CD_E.bin` or `bios_CD_J.bin`) in RetroArch's system
+folder.
 
 ## The desktop app
 

@@ -52,7 +52,7 @@ fn main() -> Result<()> {
                 Some(o) => o,
                 None => {
                     let game = beehive::game::Game::open(&input)?;
-                    let game_dir = if input.is_file() { input.parent().unwrap_or(&input) } else { &input };
+                    let game_dir = if input.is_file() { beehive::msu::folder_of(&input) } else { &input };
                     let game_dir = if game_dir.as_os_str().is_empty() { std::path::Path::new(".") } else { game_dir };
                     let parent = game_dir.canonicalize()?.parent().map(PathBuf::from).unwrap_or_default();
                     parent.join(format!("{}.hive", game.name()))
@@ -79,21 +79,25 @@ fn main() -> Result<()> {
             println!("System:  {}", if m.system.is_snes() { "SNES (MSU-1)" } else { "Mega Drive (MSU-MD)" });
             println!("ROM:     {} (sha1 {})", m.rom.path, m.rom.sha1);
             if let Some(d) = &m.disc {
-                println!(
-                    "Disc:    {} tracks, {:.1} min; data track {} sectors of {} bytes",
-                    d.toc.len(),
-                    d.end as f64 / 75.0 / 60.0,
-                    d.data.sectors,
-                    d.data.sector_size
-                );
+                let data = match &d.data {
+                    Some(data) => format!("data track {} sectors of {} bytes", data.sectors, data.sector_size),
+                    None => "audio only".to_string(),
+                };
+                println!("Disc:    {} tracks, {:.1} min; {data}", d.toc.len(), d.end as f64 / 75.0 / 60.0);
             }
             match &m.data {
                 Some(d) => println!("Data:    {} ({}, {:?})", d.path, human(d.size), d.codec),
-                None => println!("Data:    none"),
+                None if m.disc.is_none() => println!("Data:    none"),
+                None => {}
             }
             println!("Tracks:  {}", m.tracks.len());
             for t in &m.tracks {
                 let secs = t.samples as f64 / 44_100.0;
+                if m.disc.is_some() {
+                    // CD audio doesn't loop; the game decides what plays next.
+                    println!("  {:>5}  {:<7} {:>7.1}s", t.number, t.codec.extension(), secs);
+                    continue;
+                }
                 println!(
                     "  {:>5}  {:<7} {:>7.1}s  loop at {:.2}s",
                     t.number,

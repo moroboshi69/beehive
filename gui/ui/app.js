@@ -7,7 +7,7 @@ const invoke = T.core.invoke;
 const $ = (id) => document.getElementById(id);
 
 const state = {
-  source: null,        // path the user chose (folder or .msu)
+  source: null,        // path the user chose (folder, or a game's .msu / .md / .chd)
   recursive: false,
   scan: null,          // { sourceDir, games, problems }
   selected: new Set(), // game ids
@@ -80,14 +80,14 @@ async function scan(path) {
 }
 
 async function pickFolder() {
-  const path = await T.dialog.open({ directory: true, title: "Choose a folder of MSU-1 games" });
+  const path = await T.dialog.open({ directory: true, title: "Choose a folder of MSU-1 or MSU-MD games" });
   if (path) scan(path);
 }
 
 async function pickMsu() {
   const path = await T.dialog.open({
-    title: "Choose a game's .msu file",
-    filters: [{ name: "MSU-1 data file", extensions: ["msu"] }],
+    title: "Choose a game's .msu, .md or .chd file",
+    filters: [{ name: "MSU-1 or MSU-MD game", extensions: ["msu", "md", "gen", "chd"] }],
   });
   if (path) scan(path);
 }
@@ -169,10 +169,15 @@ function renderGames() {
 
     const info = el("div");
     info.append(el("div", "game-name", g.name));
-    const parts = [plural(g.tracks, "track"), `${duration(g.audioSeconds)} of music`];
+    const parts = [g.system === "megadrive" ? "Mega Drive" : "SNES", plural(g.tracks, "track"), `${duration(g.audioSeconds)} of music`];
     if (g.dataBytes) parts.push(`data ${bytes(g.dataBytes)}`);
     if (g.folder) parts.push(`in ${g.folder}`);
     info.append(el("div", "game-sub", parts.join(" · ")));
+    if (g.noFlac && state.preset === "archival") {
+      const n = el("div", "game-note", "Packs at Balanced (no FLAC for MSU-MD)");
+      n.title = "Genesis Plus GX can't play FLAC, so MSU-MD games are packed with Balanced (Vorbis) instead.";
+      info.append(n);
+    }
     if (g.warnings.length) {
       const w = el("div", "game-warn", `⚠ ${g.warnings[0]}${g.warnings.length > 1 ? ` (+${g.warnings.length - 1} more)` : ""}`);
       w.title = g.warnings.join("\n");
@@ -438,7 +443,7 @@ document.querySelectorAll('input[name="preset"]').forEach((r) => r.addEventListe
   render();
 }));
 
-// Dropping a folder or .msu scans it; dropping a .hive checks it.
+// Dropping a folder or a game's file scans it; dropping a .hive checks it.
 T.webview.getCurrentWebview().onDragDropEvent(({ payload }) => {
   const veil = $("drag-veil");
   if (payload.type === "enter" || payload.type === "over") {

@@ -26,7 +26,7 @@ fn reads_the_tracks_exactly() {
     let toc = read_toc(&mut chd).unwrap();
 
     let mut data = Sha1::new();
-    read_data_track(&mut chd, toc.data_track(), |s| {
+    read_data_track(&mut chd, toc.data_track().unwrap(), |s| {
         data.update(s);
         Ok(())
     })

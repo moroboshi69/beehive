@@ -50,8 +50,9 @@ pub struct DiscToc {
 }
 
 impl DiscToc {
-    pub fn data_track(&self) -> &CdTrack {
-        &self.tracks[0]
+    /// Track 1, when it holds data; MSU-MD discs are often audio only.
+    pub fn data_track(&self) -> Option<&CdTrack> {
+        self.tracks.first().filter(|t| t.kind != TrackKind::Audio)
     }
 
     pub fn audio_tracks(&self) -> impl Iterator<Item = &CdTrack> {
@@ -109,7 +110,7 @@ pub fn read_toc(chd: &mut Chd<BufReader<File>>) -> Result<DiscToc> {
                 "MODE1_RAW" => TrackKind::Data { sector_size: 2352, mode: 1 },
                 "MODE1" => TrackKind::Data { sector_size: 2048, mode: 1 },
                 "MODE2_RAW" => TrackKind::Data { sector_size: 2352, mode: 2 },
-                "AUDIO" => bail!("the first track is audio; an MSU-MD disc starts with a data track"),
+                "AUDIO" => TrackKind::Audio,
                 other => bail!("unsupported data track type {other}"),
             };
             (kind, 0)

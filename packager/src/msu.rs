@@ -52,7 +52,7 @@ impl MsuFolder {
     /// The game an `.msu` file belongs to: `name.msu`, `name.sfc` (or `.smc`) and
     /// `name-N.pcm`, all in the same folder.
     pub fn from_msu(msu: &Path) -> Result<Self> {
-        let dir = msu.parent().unwrap_or(Path::new("."));
+        let dir = folder_of(msu);
         let base_name = msu
             .file_stem()
             .with_context(|| format!("{} has no file name", msu.display()))?
@@ -236,4 +236,13 @@ pub fn audio_sha1(samples: impl IntoIterator<Item = i16>) -> String {
     }
     h.update(&buf);
     hex::encode(h.finalize())
+}
+
+/// The folder a file is in: "." for a bare file name like `Game.msu`, whose
+/// `parent()` is an empty path rather than none.
+pub fn folder_of(path: &Path) -> &Path {
+    match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    }
 }

@@ -48,7 +48,10 @@ impl System {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DiscEntry {
-    pub data: DiscData,
+    /// The data track, when the disc starts with one. MSU-MD discs are often
+    /// audio only, and then track 1 is audio and there is no data entry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data: Option<DiscData>,
     /// Every track on the disc, in order.
     pub toc: Vec<TocEntry>,
     /// Lead-out LBA.
@@ -199,16 +202,18 @@ impl Manifest {
         if self.data.is_some() {
             bail!("a disc pack has no MSU-1 data file");
         }
-        let d = &disc.data;
-        if !matches!(d.sector_size, 2048 | 2352) || !matches!(d.mode, 1 | 2) || (d.mode == 2 && d.sector_size != 2352) {
-            bail!("unsupported data track format ({} byte sectors, mode {})", d.sector_size, d.mode);
+        if let Some(d) = &disc.data {
+            if !matches!(d.sector_size, 2048 | 2352) || !matches!(d.mode, 1 | 2) || (d.mode == 2 && d.sector_size != 2352)
+            {
+                bail!("unsupported data track format ({} byte sectors, mode {})", d.sector_size, d.mode);
+            }
         }
         let mut prev_end = 0;
         for (i, t) in disc.toc.iter().enumerate() {
             if t.number as usize != i + 1 || t.number > 99 {
                 bail!("disc track {} is out of order", t.number);
             }
-            let want = if i == 0 { TocTrackType::Data } else { TocTrackType::Audio };
+            let want = if i == 0 && disc.data.is_some() { TocTrackType::Data } else { TocTrackType::Audio };
             if t.kind != want {
                 bail!("disc track {} must be {:?}", t.number, want);
             }
@@ -218,13 +223,18 @@ impl Manifest {
             prev_end = t.end;
         }
         let Some(first) = disc.toc.first() else { bail!("the disc has no tracks") };
-        if first.start != 0 || first.end - first.start != d.sectors {
-            bail!("the data track's sectors don't match the table of contents");
+        if first.start != 0 {
+            bail!("the disc's first track must start at sector 0");
+        }
+        if let Some(d) = &disc.data {
+            if first.end - first.start != d.sectors {
+                bail!("the data track's sectors don't match the table of contents");
+            }
         }
         if disc.end < prev_end || disc.end > 99 * 60 * 75 {
             bail!("the disc's lead-out is wrong");
         }
-        let audio = &disc.toc[1..];
+        let audio = &disc.toc[usize::from(disc.data.is_some())..];
         for t in &self.tracks {
             let Some(cd) = audio.iter().find(|a| u16::from(a.number) == t.number) else {
                 bail!("track {} isn't an audio track on the disc", t.number);
@@ -243,7 +253,7 @@ impl Manifest {
     pub fn entry_paths(&self) -> impl Iterator<Item = &str> {
         std::iter::once(self.rom.path.as_str())
             .chain(self.data.iter().map(|d| d.path.as_str()))
-            .chain(self.disc.iter().map(|d| d.data.path.as_str()))
+            .chain(self.disc.iter().filter_map(|d| d.data.as_ref()).map(|d| d.path.as_str()))
             .chain(self.tracks.iter().map(|t| t.path.as_str()))
     }
 }

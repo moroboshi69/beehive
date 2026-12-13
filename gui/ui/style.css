@@ -154,6 +154,7 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); ou
 .game input { accent-color: var(--accent); margin: 0; }
 .game-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .game-sub { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.game-note { color: var(--muted, #888); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .game-warn { color: var(--warn); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .game-size { color: var(--muted); font-size: 12px; text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .game-size b { color: var(--text); font-weight: 600; }

@@ -48,10 +48,9 @@ pub fn verify(path: &Path) -> Result<Manifest> {
         verify_data(&read_entry(&mut zip, &data.path)?, data)?;
     }
 
-    if let Some(disc) = &manifest.disc {
-        let data = read_entry(&mut zip, &disc.data.path)?;
-        if data.len() as u64 != disc.data.sectors * u64::from(disc.data.sector_size)
-            || hex::encode(Sha1::digest(&data)) != disc.data.sha1
+    if let Some(d) = manifest.disc.as_ref().and_then(|d| d.data.as_ref()) {
+        let data = read_entry(&mut zip, &d.path)?;
+        if data.len() as u64 != d.sectors * u64::from(d.sector_size) || hex::encode(Sha1::digest(&data)) != d.sha1
         {
             bail!("the disc's data track doesn't match the manifest");
         }

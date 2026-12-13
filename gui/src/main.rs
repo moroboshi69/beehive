@@ -1,12 +1,14 @@
-//! Beehive desktop app: finds the MSU-1 games in a folder (or one `.msu`) and packs each
-//! into its own `.hive` in a destination folder. All the work is the `beehive` library;
+//! Beehive desktop app: finds the MSU-1 and MSU-MD games in a folder (or one game's
+//! `.msu`, `.md` or `.chd`) and packs each into its own `.hive` in a destination folder. All the work is the `beehive` library;
 //! this file only connects it to the window (ui/).
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use beehive::manifest::DataCodec;
-use beehive::msu::{find_games, MsuFolder};
-use beehive::pack::{pack_game, Cancelled, PackOptions, Preset, Progress};
+use beehive::game::{find_games, Game};
+use beehive::msu::MsuFolder;
+use beehive::msumd::MdGame;
+use beehive::pack::{Cancelled, PackOptions, Preset, Progress};
 use serde::Serialize;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -25,7 +27,7 @@ const DATA_RATIO: f64 = 0.75;
 #[derive(Default)]
 struct AppState {
     /// Games from the last scan; the window refers to them by index.
-    games: Mutex<Vec<MsuFolder>>,
+    games: Mutex<Vec<Game>>,
     cancel: Arc<AtomicBool>,
 }
 
@@ -41,6 +43,8 @@ struct Estimates {
 #[serde(rename_all = "camelCase")]
 struct GameInfo {
     id: usize,
+    /// "snes" (MSU-1) or "megadrive" (MSU-MD).
+    system: &'static str,
     name: String,
     /// The game's folder, relative to the scanned folder ("" for the folder itself).
     folder: String,
@@ -50,6 +54,8 @@ struct GameInfo {
     source_bytes: u64,
     data_bytes: Option<u64>,
     warnings: Vec<String>,
+    /// MSU-MD: Genesis Plus GX can't play FLAC, so Archival packs this game at Balanced.
+    no_flac: bool,
     estimates: Estimates,
 }
 
@@ -72,24 +78,68 @@ fn size(p: &Path) -> u64 {
     std::fs::metadata(p).map(|m| m.len()).unwrap_or(0)
 }
 
-fn describe(id: usize, g: &MsuFolder, root: &Path) -> GameInfo {
+fn describe(id: usize, g: &Game, root: &Path) -> GameInfo {
+    match g {
+        Game::Msu1(g) => describe_msu1(id, g, root),
+        Game::MsuMd(g) => describe_md(id, g, root),
+    }
+}
+
+fn relative_folder(rom: &Path, root: &Path) -> String {
+    rom.parent().and_then(|p| p.strip_prefix(root).ok()).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+fn describe_md(id: usize, g: &MdGame, root: &Path) -> GameInfo {
+    let audio_seconds = g.audio_seconds();
+    let rom_bytes = size(&g.rom) as f64;
+    let est = |rate: f64| (rom_bytes + audio_seconds * rate) as u64;
+    GameInfo {
+        id,
+        system: "megadrive",
+        name: g.base_name.clone(),
+        folder: relative_folder(&g.rom, root),
+        rom_name: g.rom.file_name().unwrap().to_string_lossy().into_owned(),
+        tracks: g.toc.audio_tracks().count(),
+        audio_seconds,
+        source_bytes: g.source_bytes(),
+        data_bytes: None,
+        warnings: Vec::new(),
+        no_flac: true,
+        estimates: Estimates {
+            handheld: est(RATE_HANDHELD),
+            balanced: est(RATE_BALANCED),
+            archival: est(RATE_BALANCED),
+        },
+    }
+}
+
+/// The preset a game is packed with: MSU-MD has no FLAC, so Archival means Balanced there.
+fn preset_for(game: &Game, preset: Preset) -> Preset {
+    match (game, preset) {
+        (Game::MsuMd(_), Preset::Archival) => Preset::Balanced,
+        _ => preset,
+    }
+}
+
+fn describe_msu1(id: usize, g: &MsuFolder, root: &Path) -> GameInfo {
     let rom_bytes = size(&g.rom);
     let data_bytes = g.data.as_deref().map(size);
     let track_bytes: Vec<u64> = g.tracks.iter().map(|(_, p)| size(p)).collect();
     let audio_seconds: f64 = track_bytes.iter().map(|b| b.saturating_sub(8) as f64 / 4.0 / 44_100.0).sum();
     let fixed = rom_bytes as f64 + data_bytes.unwrap_or(0) as f64 * DATA_RATIO;
     let est = |rate: f64| (fixed + audio_seconds * rate) as u64;
-    let folder = g.rom.parent().and_then(|p| p.strip_prefix(root).ok()).map(|p| p.to_string_lossy().into_owned());
     GameInfo {
         id,
+        system: "snes",
         name: g.base_name.clone(),
-        folder: folder.unwrap_or_default(),
+        folder: relative_folder(&g.rom, root),
         rom_name: g.rom.file_name().unwrap().to_string_lossy().into_owned(),
         tracks: g.tracks.len(),
         audio_seconds,
         source_bytes: rom_bytes + data_bytes.unwrap_or(0) + track_bytes.iter().sum::<u64>(),
         data_bytes,
         warnings: g.warnings.clone(),
+        no_flac: false,
         estimates: Estimates {
             handheld: est(RATE_HANDHELD),
             balanced: est(RATE_BALANCED),
@@ -98,20 +148,20 @@ fn describe(id: usize, g: &MsuFolder, root: &Path) -> GameInfo {
     }
 }
 
-/// Finds the games in a folder, or the one game an `.msu` file belongs to.
+/// Finds the games in a folder, or the one game an `.msu`, `.md` or `.chd` file belongs to.
 #[tauri::command]
 fn scan_source(state: State<'_, AppState>, path: String, recursive: bool) -> Result<ScanResult, String> {
     let path = PathBuf::from(path);
     let (root, found) = if path.is_file() {
-        let is_msu = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("msu"));
-        if !is_msu {
+        let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+        if !matches!(ext.as_str(), "msu" | "md" | "gen" | "chd") {
             return Err(format!(
-                "{} isn't a folder or an .msu file.",
+                "{} isn't a folder, an .msu file, or an MSU-MD game's .md or .chd file.",
                 path.file_name().unwrap_or_default().to_string_lossy()
             ));
         }
         let root = path.parent().unwrap_or(Path::new("/")).to_path_buf();
-        let game = MsuFolder::from_msu(&path).map_err(|e| format!("{e:#}"))?;
+        let game = Game::open(&path).map_err(|e| format!("{e:#}"))?;
         (root, vec![Ok(game)])
     } else {
         let found = find_games(&path, recursive).map_err(|e| format!("{e:#}"))?;
@@ -136,11 +186,11 @@ fn scan_source(state: State<'_, AppState>, path: String, recursive: bool) -> Res
 
 /// Output file for each game: `<name>.hive` in `dest`, with " (2)" and so on added when
 /// two games in one batch share a name.
-fn output_names(games: &[MsuFolder], ids: &[usize], dest: &Path) -> Vec<PathBuf> {
+fn output_names(games: &[Game], ids: &[usize], dest: &Path) -> Vec<PathBuf> {
     let mut used = HashSet::new();
     ids.iter()
         .map(|&id| {
-            let base = &games[id].base_name;
+            let base = games[id].name();
             let mut n = 1;
             loop {
                 let name = if n == 1 { format!("{base}.hive") } else { format!("{base} ({n}).hive") };
@@ -216,7 +266,7 @@ async fn pack_games(
     tauri::async_runtime::spawn_blocking(move || {
         let outputs = output_names(&games, &ids, &dest);
         let mut sum = BatchSummary::default();
-        let opts = PackOptions { preset, audio: None, data: DataCodec::ZstdSeekable, zstd_level: 19, title: None };
+        let opts = |preset| PackOptions { preset, audio: None, data: DataCodec::ZstdSeekable, zstd_level: 19, title: None };
         for (&id, output) in ids.iter().zip(outputs) {
             let out = output.to_string_lossy().into_owned();
             if cancel.load(Ordering::Relaxed) {
@@ -231,7 +281,8 @@ async fn pack_games(
             let report = |p: Progress| {
                 let _ = app.emit("progress", GameProgress { id, progress: p });
             };
-            match pack_game(&games[id], &output, &opts, &report, &cancel) {
+            let opts = opts(preset_for(&games[id], preset));
+            match games[id].pack(&output, &opts, &report, &cancel) {
                 Ok(r) => {
                     sum.packed += 1;
                     sum.original_bytes += r.original_bytes;
@@ -321,5 +372,41 @@ mod tests {
         let sum = serde_json::to_value(BatchSummary { packed: 1, original_bytes: 10, packed_bytes: 5, ..Default::default() }).unwrap();
         assert_eq!(sum["originalBytes"], 10);
         assert_eq!(sum["packedBytes"], 5);
+    }
+
+    /// An MSU-MD game in a folder shows as a Mega Drive game, and Archival (FLAC, which
+    /// Genesis Plus GX can't play) packs it at Balanced instead of failing.
+    #[test]
+    fn msu_md_games_are_listed_and_never_get_flac() {
+        let dir = std::env::temp_dir().join(format!("beehive-gui-md-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("Test Disc.md"), vec![0u8; 16 * 1024]).unwrap();
+        std::fs::copy(
+            concat!(env!("CARGO_MANIFEST_DIR"), "/../packager/tests/fixtures/test-disc-audio.chd"),
+            dir.join("Test Disc.chd"),
+        )
+        .unwrap();
+
+        let games: Vec<Game> = find_games(&dir, false).unwrap().into_iter().map(|g| g.unwrap()).collect();
+        assert_eq!(games.len(), 1);
+        let info = serde_json::to_value(describe(0, &games[0], &dir)).unwrap();
+        assert_eq!(info["system"], "megadrive");
+        assert_eq!(info["noFlac"], true);
+        assert_eq!(info["tracks"], 2);
+        assert_eq!(info["estimates"]["archival"], info["estimates"]["balanced"]);
+
+        assert_eq!(preset_for(&games[0], Preset::Archival), Preset::Balanced);
+        assert_eq!(preset_for(&games[0], Preset::Handheld), Preset::Handheld);
+        let out = dir.join("out.hive");
+        let opts = PackOptions {
+            preset: preset_for(&games[0], Preset::Archival),
+            audio: None,
+            data: DataCodec::ZstdSeekable,
+            zstd_level: 3,
+            title: None,
+        };
+        games[0].pack(&out, &opts, &|_| {}, &AtomicBool::new(false)).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

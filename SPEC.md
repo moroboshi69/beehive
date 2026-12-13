@@ -180,10 +180,10 @@ Readers should keep the most recently decoded frame cached, since FMV reads are 
 ## 9. Disc packs: MSU-MD (Sega Mega Drive)
 
 An MSU-MD game is a Mega Drive cartridge ROM that plays CD audio through the Mega-CD's drive.
-It ships as `Game.md` plus a CD image, `Game.chd` (or `.cue`/`.bin`), whose first track is a
-small data track and whose other tracks are CD audio. A disc pack holds the cartridge ROM, the
-data track as-is, and every audio track compressed, plus the disc's table of contents (TOC)
-so the emulator can present the same disc.
+It ships as `Game.md` plus a CD image, `Game.chd` (or `.cue`/`.bin`). Most such discs are
+audio only, track 1 included; some start with a small data track. A disc pack holds the
+cartridge ROM, the data track (if any) as-is, and every audio track compressed, plus the disc's
+table of contents (TOC) so the emulator can present the same disc.
 
 ```json
 {
@@ -210,8 +210,8 @@ so the emulator can present the same disc.
 |---|---|
 | `system` | `"snes"` (the default when absent) or `"megadrive"`. Readers refuse packs for another system with a clear message. |
 | `disc` | Present only in disc packs (`megadrive`). |
-| `disc.data` | The first (data) track's sectors back to back, `sectors` × `sector_size` bytes, stored. `sector_size` is 2048 (user data only) or 2352 (raw, with sync and header); `mode` is 1 or 2. `sha1` covers the whole entry. |
-| `disc.toc[]` | Every track, in order, numbered from 1: `type` (`"data"` for track 1, `"audio"` for the rest), `start` and `end` in sectors (1/75 s, LBA). `end` is exclusive. Pauses (pregaps) are the gaps between one track's `end` and the next one's `start`. |
+| `disc.data` | Present only when track 1 is a data track: its sectors back to back, `sectors` × `sector_size` bytes, stored. `sector_size` is 2048 (user data only) or 2352 (raw, with sync and header); `mode` is 1 or 2. `sha1` covers the whole entry. |
+| `disc.toc[]` | Every track, in order, numbered from 1: `type` (`"data"` for track 1 when `disc.data` is present, `"audio"` for every other track), `start` and `end` in sectors (1/75 s, LBA). `end` is exclusive. Pauses (pregaps) are the gaps between one track's `end` and the next one's `start`. |
 | `disc.end` | Lead-out LBA (end of the last track plus any postgap). |
 | `tracks[]` | One entry per audio track, `number` = CD track number. `samples` = (`end` − `start`) × 588. `loop` is always 0: the game controls looping. `audio_sha1` is over the CD audio as s16le. |
 
@@ -220,6 +220,9 @@ starts after the previous track's end, its postgap and its pregap. When the CHD 
 pregap's audio (`PGTYPE` starting with `V`), those frames are skipped: the track's audio is the
 CHD track's frames after the pregap. The pack plays silence in a pause. Disc packs carry Vorbis audio only for now (Genesis Plus GX has a Vorbis decoder but no
 FLAC decoder).
+
+An audio-only disc has no `disc.data` and no `disc/data.bin`; its TOC starts with
+`{ "number": 1, "type": "audio", "start": 0, … }`.
 
 The reader loads the cartridge ROM from `rom.path`, boots from cartridge with Mega-CD hardware
 present (Mode 1), and mounts the pack's disc in place of `Game.chd`.
