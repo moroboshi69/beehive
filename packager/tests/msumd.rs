@@ -43,7 +43,7 @@ fn packs_an_msu_md_game() {
 
     let m = beehive::verify::verify(&out).unwrap();
     assert_eq!(m.system, System::Megadrive);
-    assert_eq!(m.rom.path, "rom.md");
+    assert_eq!(m.rom.as_ref().unwrap().path, "rom.md");
     assert_eq!(m.title.as_deref(), Some("Test Disc"));
     let disc = m.disc.as_ref().unwrap();
     let toc: Vec<(u8, TocTrackType, u64, u64)> = disc.toc.iter().map(|t| (t.number, t.kind, t.start, t.end)).collect();
@@ -86,19 +86,32 @@ fn refuses_flac_for_msu_md() {
 }
 
 #[test]
-fn finds_msu_1_and_msu_md_games_together() {
+fn finds_every_kind_of_game_together() {
     let dir = scratch("mixed");
     make_game(&dir);
     beehive::testpack::generate(&dir).unwrap();
-    // A .chd with no ROM is someone's Mega-CD game, not an MSU-MD game: ignored.
+    // A .chd with no ROM beside it whose first track boots a Sega CD is a Sega CD game...
     std::fs::copy(dir.join("Test Disc.chd"), dir.join("Sonic CD.chd")).unwrap();
+    // ...and one that doesn't (here, audio only) is some other disc: left out quietly.
+    std::fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/test-disc-audio.chd"),
+        dir.join("Music CD.chd"),
+    )
+    .unwrap();
     let games = find_games(&dir, false).unwrap();
-    let names: Vec<(&str, bool)> = games
+    let names: Vec<(&str, &str)> = games
         .iter()
         .map(|g| g.as_ref().unwrap())
-        .map(|g| (g.name(), matches!(g, Game::MsuMd(_))))
+        .map(|g| {
+            let kind = match g {
+                Game::Msu1(_) => "msu-1",
+                Game::MsuMd(_) => "msu-md",
+                Game::SegaCd(_) => "sega cd",
+            };
+            (g.name(), kind)
+        })
         .collect();
-    assert_eq!(names, [("Test Disc", true), ("beehive-test", false)]);
+    assert_eq!(names, [("Sonic CD", "sega cd"), ("Test Disc", "msu-md"), ("beehive-test", "msu-1")]);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

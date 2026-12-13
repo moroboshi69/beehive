@@ -10,6 +10,11 @@ Track 4: 1.3 s of a two-tone chord, no pregap.
 Also makes test-disc-audio.chd, laid out like real MSU-MD discs, which are
 often audio only: track 1 is 0.4 s of 220 Hz, track 2 is 0.8 s of 880 Hz.
 
+Also makes test-segacd.chd, a fake Sega CD disc: track 1 is 300 raw (2352-byte) Mode 1
+sectors whose user data starts with "SEGADISCSYSTEM", then two audio tracks after 2 s
+pregaps, like real Sega CD discs. test-segacd-mode2.chd is the same with sector 7 marked
+Mode 2, so a packer must keep that track raw.
+
 Needs chdman (MAME tools). Usage: make_test_disc.py OUTDIR
 """
 import math, os, struct, subprocess, sys
@@ -84,3 +89,39 @@ FILE "a2.bin" BINARY
 subprocess.run(["chdman", "createcd", "-f", "-i", os.path.join(out, "test-disc-audio.cue"),
                 "-o", os.path.join(out, "test-disc-audio.chd")], check=True, stdout=subprocess.DEVNULL)
 print(os.path.join(out, "test-disc-audio.chd"))
+
+# A fake Sega CD disc: raw Mode 1 data track, then audio.
+def raw_sector(lba, user, mode=1):
+    m = lba + 150
+    header = bytes([0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0,
+                    int(str(m // 4500), 16), int(str(m // 75 % 60), 16), int(str(m % 75), 16), mode])
+    return header + user + bytes(288)   # EDC/ECC left zero: emulators never read them
+
+def segacd(name, mode2_sector=None):
+    data = bytearray()
+    for s in range(300):
+        user = bytearray(((s * 13 + i * 7) ^ (i >> 3)) & 0xFF for i in range(2048))
+        if s == 0:
+            user[:16] = b"SEGADISCSYSTEM  "
+        data += raw_sector(s, bytes(user), 2 if s == mode2_sector else 1)
+    open(os.path.join(out, name + "-data.bin"), "wb").write(data)
+    open(os.path.join(out, name + "-t2.bin"), "wb").write(tone(0.7, [330.0]))
+    open(os.path.join(out, name + "-t3.bin"), "wb").write(tone(0.5, [550.0]))
+    open(os.path.join(out, name + ".cue"), "w").write(f'''FILE "{name}-data.bin" BINARY
+  TRACK 01 MODE1/2352
+    INDEX 01 00:00:00
+FILE "{name}-t2.bin" BINARY
+  TRACK 02 AUDIO
+    PREGAP 00:02:00
+    INDEX 01 00:00:00
+FILE "{name}-t3.bin" BINARY
+  TRACK 03 AUDIO
+    PREGAP 00:02:00
+    INDEX 01 00:00:00
+''')
+    subprocess.run(["chdman", "createcd", "-f", "-i", os.path.join(out, name + ".cue"),
+                    "-o", os.path.join(out, name + ".chd")], check=True, stdout=subprocess.DEVNULL)
+    print(os.path.join(out, name + ".chd"))
+
+segacd("test-segacd")
+segacd("test-segacd-mode2", mode2_sector=7)

@@ -33,7 +33,7 @@ pub struct CdTrack {
     /// One past the last sector.
     pub end: u64,
     /// The CHD frame holding the track's sector `start`.
-    first_frame: u64,
+    pub(crate) first_frame: u64,
 }
 
 impl CdTrack {

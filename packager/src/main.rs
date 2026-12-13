@@ -1,5 +1,5 @@
 use anyhow::Result;
-use beehive::manifest::{AudioCodec, DataCodec};
+use beehive::manifest::{AudioCodec, DataCodec, System};
 use beehive::pack::{human, pack, PackOptions, Preset};
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
@@ -76,11 +76,23 @@ fn main() -> Result<()> {
             let (_, m) = beehive::verify::open(&file)?;
             println!("Title:   {}", m.title.as_deref().unwrap_or("-"));
             println!("Made by: {}", m.created_by.as_deref().unwrap_or("-"));
-            println!("System:  {}", if m.system.is_snes() { "SNES (MSU-1)" } else { "Mega Drive (MSU-MD)" });
-            println!("ROM:     {} (sha1 {})", m.rom.path, m.rom.sha1);
+            let system = match m.system {
+                System::Snes => "SNES (MSU-1)",
+                System::Megadrive => "Mega Drive (MSU-MD)",
+                System::Megacd => "Sega CD",
+            };
+            println!("System:  {system}");
+            if let Some(rom) = &m.rom {
+                println!("ROM:     {} (sha1 {})", rom.path, rom.sha1);
+            }
             if let Some(d) = &m.disc {
                 let data = match &d.data {
-                    Some(data) => format!("data track {} sectors of {} bytes", data.sectors, data.sector_size),
+                    Some(data) => format!(
+                        "data track {} sectors of {} bytes{}",
+                        data.sectors,
+                        data.sector_size,
+                        if data.codec == DataCodec::ZstdSeekable { ", zstd" } else { "" }
+                    ),
                     None => "audio only".to_string(),
                 };
                 println!("Disc:    {} tracks, {:.1} min; {data}", d.toc.len(), d.end as f64 / 75.0 / 60.0);

@@ -19,7 +19,7 @@
     </svg>
     <div>
       <h1>Beehive</h1>
-      <p class="tagline">Pack MSU-1 and MSU-MD games into single .hive files</p>
+      <p class="tagline">Pack MSU-1, MSU-MD and Sega CD games into single .hive files</p>
     </div>
   </div>
   <button id="check-hive" class="ghost">Check a .hive…</button>
@@ -31,7 +31,7 @@
     <div class="drop-inner">
       <svg class="drop-icon" viewBox="0 0 48 48" aria-hidden="true"><path d="M6 14a4 4 0 0 1 4-4h9l4 4h15a4 4 0 0 1 4 4v18a4 4 0 0 1-4 4H10a4 4 0 0 1-4-4z" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linejoin="round"/><path d="M24 20v12m-5-5l5 5 5-5" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
       <p class="drop-title">Drop a folder of games, or one game's file, here</p>
-      <p class="drop-sub">Every MSU-1 game (.msu) and MSU-MD game (.md + .chd) becomes its own .hive.</p>
+      <p class="drop-sub">Every MSU-1 game (.msu), MSU-MD game (.md + .chd) and Sega CD game (.chd) becomes its own .hive.</p>
       <div class="row gap">
         <button id="pick-folder" class="primary">Choose folder…</button>
         <button id="pick-msu">Choose a game file…</button>
@@ -60,8 +60,8 @@
     </div>
     <ul id="games" class="games"></ul>
     <div id="no-games" class="empty hidden">
-      <p><strong>No MSU-1 or MSU-MD games found here.</strong></p>
-      <p class="muted">An MSU-1 game is an .msu file with a ROM of the same name (.sfc or .smc) and its tracks named like <code>Game-1.pcm</code>. An MSU-MD game is a <code>.md</code> ROM with a <code>.chd</code> of the same name. Games in subfolders need “Include subfolders”.</p>
+      <p><strong>No MSU-1, MSU-MD or Sega CD games found here.</strong></p>
+      <p class="muted">An MSU-1 game is an .msu file with a ROM of the same name (.sfc or .smc) and its tracks named like <code>Game-1.pcm</code>. An MSU-MD game is a <code>.md</code> ROM with a <code>.chd</code> of the same name. A Sega CD game is a <code>.chd</code> on its own. Games in subfolders need “Include subfolders”.</p>
     </div>
     <details id="problems" class="problems hidden">
       <summary id="problems-title"></summary>

@@ -1,5 +1,5 @@
-//! Beehive desktop app: finds the MSU-1 and MSU-MD games in a folder (or one game's
-//! `.msu`, `.md` or `.chd`) and packs each into its own `.hive` in a destination folder. All the work is the `beehive` library;
+//! Beehive desktop app: finds the MSU-1, MSU-MD and Sega CD games in a folder (or one
+//! game's `.msu`, `.md` or `.chd`) and packs each into its own `.hive` in a destination folder. All the work is the `beehive` library;
 //! this file only connects it to the window (ui/).
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -7,7 +7,7 @@
 use beehive::manifest::DataCodec;
 use beehive::game::{find_games, Game};
 use beehive::msu::MsuFolder;
-use beehive::msumd::MdGame;
+use beehive::discgame::DiscGame;
 use beehive::pack::{Cancelled, PackOptions, Preset, Progress};
 use serde::Serialize;
 use std::collections::HashSet;
@@ -23,6 +23,8 @@ const RATE_BALANCED: f64 = 23_500.0;
 const RATE_ARCHIVAL: f64 = 111_000.0;
 /// Rough share of the data file left after zstd; FMV data varies a lot.
 const DATA_RATIO: f64 = 0.75;
+/// Rough share of a Sega CD data track (2048-byte sectors) left after zstd.
+const DISC_DATA_RATIO: f64 = 0.6;
 
 #[derive(Default)]
 struct AppState {
@@ -43,7 +45,7 @@ struct Estimates {
 #[serde(rename_all = "camelCase")]
 struct GameInfo {
     id: usize,
-    /// "snes" (MSU-1) or "megadrive" (MSU-MD).
+    /// "snes" (MSU-1), "megadrive" (MSU-MD) or "megacd" (Sega CD).
     system: &'static str,
     name: String,
     /// The game's folder, relative to the scanned folder ("" for the folder itself).
@@ -54,7 +56,8 @@ struct GameInfo {
     source_bytes: u64,
     data_bytes: Option<u64>,
     warnings: Vec<String>,
-    /// MSU-MD: Genesis Plus GX can't play FLAC, so Archival packs this game at Balanced.
+    /// MSU-MD and Sega CD: Genesis Plus GX can't play FLAC, so Archival packs this game at
+    /// Balanced.
     no_flac: bool,
     estimates: Estimates,
 }
@@ -81,7 +84,7 @@ fn size(p: &Path) -> u64 {
 fn describe(id: usize, g: &Game, root: &Path) -> GameInfo {
     match g {
         Game::Msu1(g) => describe_msu1(id, g, root),
-        Game::MsuMd(g) => describe_md(id, g, root),
+        Game::MsuMd(g) | Game::SegaCd(g) => describe_disc(id, g, root),
     }
 }
 
@@ -89,20 +92,24 @@ fn relative_folder(rom: &Path, root: &Path) -> String {
     rom.parent().and_then(|p| p.strip_prefix(root).ok()).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
-fn describe_md(id: usize, g: &MdGame, root: &Path) -> GameInfo {
+fn describe_disc(id: usize, g: &DiscGame, root: &Path) -> GameInfo {
     let audio_seconds = g.audio_seconds();
-    let rom_bytes = size(&g.rom) as f64;
-    let est = |rate: f64| (rom_bytes + audio_seconds * rate) as u64;
+    let main = g.rom.as_deref().unwrap_or(&g.chd);
+    let (system, fixed, data_bytes) = match &g.rom {
+        Some(rom) => ("megadrive", size(rom) as f64, None),
+        None => ("megacd", g.data_bytes() as f64 * DISC_DATA_RATIO, Some(g.data_bytes())),
+    };
+    let est = |rate: f64| (fixed + audio_seconds * rate) as u64;
     GameInfo {
         id,
-        system: "megadrive",
+        system,
         name: g.base_name.clone(),
-        folder: relative_folder(&g.rom, root),
-        rom_name: g.rom.file_name().unwrap().to_string_lossy().into_owned(),
+        folder: relative_folder(main, root),
+        rom_name: main.file_name().unwrap().to_string_lossy().into_owned(),
         tracks: g.toc.audio_tracks().count(),
         audio_seconds,
         source_bytes: g.source_bytes(),
-        data_bytes: None,
+        data_bytes,
         warnings: Vec::new(),
         no_flac: true,
         estimates: Estimates {
@@ -113,10 +120,11 @@ fn describe_md(id: usize, g: &MdGame, root: &Path) -> GameInfo {
     }
 }
 
-/// The preset a game is packed with: MSU-MD has no FLAC, so Archival means Balanced there.
+/// The preset a game is packed with: Genesis Plus GX has no FLAC decoder, so for MSU-MD
+/// and Sega CD games Archival means Balanced.
 fn preset_for(game: &Game, preset: Preset) -> Preset {
     match (game, preset) {
-        (Game::MsuMd(_), Preset::Archival) => Preset::Balanced,
+        (Game::MsuMd(_) | Game::SegaCd(_), Preset::Archival) => Preset::Balanced,
         _ => preset,
     }
 }
@@ -156,7 +164,7 @@ fn scan_source(state: State<'_, AppState>, path: String, recursive: bool) -> Res
         let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
         if !matches!(ext.as_str(), "msu" | "md" | "gen" | "chd") {
             return Err(format!(
-                "{} isn't a folder, an .msu file, or an MSU-MD game's .md or .chd file.",
+                "{} isn't a folder, an .msu file, an MSU-MD game's .md or .chd, or a Sega CD .chd.",
                 path.file_name().unwrap_or_default().to_string_lossy()
             ));
         }
@@ -407,6 +415,31 @@ mod tests {
             title: None,
         };
         games[0].pack(&out, &opts, &|_| {}, &AtomicBool::new(false)).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A Sega CD disc on its own shows as a Sega CD game with its data track's size, and
+    /// packs at Balanced when Archival is picked.
+    #[test]
+    fn sega_cd_games_are_listed_and_never_get_flac() {
+        let dir = std::env::temp_dir().join(format!("beehive-gui-scd-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::copy(
+            concat!(env!("CARGO_MANIFEST_DIR"), "/../packager/tests/fixtures/test-segacd.chd"),
+            dir.join("Fake Sega CD.chd"),
+        )
+        .unwrap();
+
+        let games: Vec<Game> = find_games(&dir, false).unwrap().into_iter().map(|g| g.unwrap()).collect();
+        assert_eq!(games.len(), 1);
+        let info = serde_json::to_value(describe(0, &games[0], &dir)).unwrap();
+        assert_eq!(info["system"], "megacd");
+        assert_eq!(info["romName"], "Fake Sega CD.chd");
+        assert_eq!(info["dataBytes"], 300 * 2048);
+        assert_eq!(info["noFlac"], true);
+        assert_eq!(info["tracks"], 2);
+        assert_eq!(preset_for(&games[0], Preset::Archival), Preset::Balanced);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

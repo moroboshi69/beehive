@@ -1,7 +1,8 @@
-//! Any game Beehive can pack: an MSU-1 (SNES) game or an MSU-MD (Mega Drive) game.
+//! Any game Beehive can pack: an MSU-1 (SNES) game, an MSU-MD (Mega Drive) game, or a
+//! Sega CD game.
 
+use crate::discgame::{self, DiscGame};
 use crate::msu::{self, GameProblem, MsuFolder};
-use crate::msumd::{self, MdGame};
 use crate::pack::{PackOptions, PackReport, Progress};
 use anyhow::{bail, Result};
 use std::path::{Path, PathBuf};
@@ -10,26 +11,31 @@ use std::sync::atomic::AtomicBool;
 #[derive(Debug, Clone)]
 pub enum Game {
     Msu1(MsuFolder),
-    MsuMd(MdGame),
+    /// A Mega Drive cartridge with a CD image of music.
+    MsuMd(DiscGame),
+    /// A Sega CD disc.
+    SegaCd(DiscGame),
 }
 
 impl Game {
-    /// Opens one game: an `.msu`, a Mega Drive ROM or `.chd`, or a folder holding one game.
+    /// Opens one game: an `.msu`, a Mega Drive ROM, a `.chd` (MSU-MD if a ROM of the same
+    /// name is beside it, otherwise Sega CD), or a folder holding one game.
     pub fn open(path: &Path) -> Result<Game> {
         if path.is_file() {
             let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
             return match ext.as_str() {
                 "msu" => Ok(Game::Msu1(MsuFolder::from_msu(path)?)),
-                "chd" => Ok(Game::MsuMd(MdGame::open(path)?)),
-                e if msumd::ROM_EXTENSIONS.contains(&e) => Ok(Game::MsuMd(MdGame::open(path)?)),
+                "chd" if discgame::is_lone_chd(path) => Ok(Game::SegaCd(DiscGame::open_segacd(path)?)),
+                "chd" => Ok(Game::MsuMd(DiscGame::open_md(path)?)),
+                e if discgame::ROM_EXTENSIONS.contains(&e) => Ok(Game::MsuMd(DiscGame::open_md(path)?)),
                 _ => bail!("{} is not a folder, an .msu file, a Mega Drive ROM (.md) or a .chd", path.display()),
             };
         }
         let mut games = find_games(path, false)?;
         match games.len() {
-            0 => bail!("no MSU-1 or MSU-MD game found in {}", path.display()),
+            0 => bail!("no MSU-1, MSU-MD or Sega CD game found in {}", path.display()),
             1 => games.remove(0).map_err(|p| anyhow::anyhow!("{}", p.message)),
-            n => bail!("{} holds {n} games; pass one game's .msu or .md file instead", path.display()),
+            n => bail!("{} holds {n} games; pass one game's .msu, .md or .chd file instead", path.display()),
         }
     }
 
@@ -37,14 +43,15 @@ impl Game {
     pub fn name(&self) -> &str {
         match self {
             Game::Msu1(g) => &g.base_name,
-            Game::MsuMd(g) => &g.base_name,
+            Game::MsuMd(g) | Game::SegaCd(g) => &g.base_name,
         }
     }
 
-    pub fn rom(&self) -> &Path {
+    /// The file that stands for the game: its ROM, or a Sega CD game's `.chd`.
+    pub fn main_file(&self) -> &Path {
         match self {
             Game::Msu1(g) => &g.rom,
-            Game::MsuMd(g) => &g.rom,
+            Game::MsuMd(g) | Game::SegaCd(g) => g.rom.as_deref().unwrap_or(&g.chd),
         }
     }
 
@@ -58,21 +65,31 @@ impl Game {
     ) -> Result<PackReport> {
         match self {
             Game::Msu1(g) => crate::pack::pack_game(g, output, opts, progress, cancel),
-            Game::MsuMd(g) => msumd::pack_md_game(g, output, opts, progress, cancel),
+            Game::MsuMd(g) | Game::SegaCd(g) => discgame::pack_disc_game(g, output, opts, progress, cancel),
         }
     }
 }
 
 /// Every game in a folder (and its subfolders, if `recursive`), sorted by path: each
-/// `.msu` is an MSU-1 game, and each Mega Drive ROM with a `.chd` of the same name is an
-/// MSU-MD game. Games that can't be opened are returned as problems.
+/// `.msu` is an MSU-1 game, each Mega Drive ROM with a `.chd` of the same name is an
+/// MSU-MD game, and each other `.chd` that is a Sega CD disc is a Sega CD game (other
+/// discs are left out quietly). Games that can't be opened are returned as problems.
 pub fn find_games(dir: &Path, recursive: bool) -> Result<Vec<std::result::Result<Game, GameProblem>>> {
     let mut out: Vec<std::result::Result<Game, GameProblem>> = msu::find_games(dir, recursive)?
         .into_iter()
         .map(|g| g.map(Game::Msu1))
         .collect();
-    for rom in md_roms(dir, recursive) {
-        out.push(MdGame::open(&rom).map(Game::MsuMd).map_err(|e| GameProblem { path: rom, message: format!("{e:#}") }));
+    let (roms, chds) = disc_files(dir, recursive);
+    for rom in roms {
+        out.push(DiscGame::open_md(&rom).map(Game::MsuMd).map_err(|e| GameProblem { path: rom, message: format!("{e:#}") }));
+    }
+    for chd in chds {
+        match DiscGame::open_segacd(&chd) {
+            Ok(g) => out.push(Ok(Game::SegaCd(g))),
+            // A disc for another console isn't a problem worth showing.
+            Err(_) if !looks_broken(&chd) => {}
+            Err(e) => out.push(Err(GameProblem { path: chd, message: format!("{e:#}") })),
+        }
     }
     out.sort_by(|a, b| key(a).cmp(key(b)));
     Ok(out)
@@ -81,13 +98,20 @@ pub fn find_games(dir: &Path, recursive: bool) -> Result<Vec<std::result::Result
 fn key(g: &std::result::Result<Game, GameProblem>) -> &Path {
     match g {
         Ok(Game::Msu1(f)) => f.data.as_deref().unwrap_or(&f.rom),
-        Ok(Game::MsuMd(m)) => &m.rom,
+        Ok(g @ (Game::MsuMd(_) | Game::SegaCd(_))) => g.main_file(),
         Err(p) => &p.path,
     }
 }
 
-fn md_roms(dir: &Path, recursive: bool) -> Vec<PathBuf> {
+/// A `.chd` that can't even be read as a CD image (rather than one for another console).
+fn looks_broken(chd: &Path) -> bool {
+    crate::disc::open_chd(chd).and_then(|mut f| crate::disc::read_toc(&mut f)).is_err()
+}
+
+/// MSU-MD ROMs (with a `.chd` beside them), and `.chd` files with no ROM beside them.
+fn disc_files(dir: &Path, recursive: bool) -> (Vec<PathBuf>, Vec<PathBuf>) {
     let mut roms = Vec::new();
+    let mut chds = Vec::new();
     let mut dirs = vec![dir.to_path_buf()];
     while let Some(d) = dirs.pop() {
         let Ok(entries) = std::fs::read_dir(&d) else { continue };
@@ -100,10 +124,12 @@ fn md_roms(dir: &Path, recursive: bool) -> Vec<PathBuf> {
                 if recursive {
                     dirs.push(path);
                 }
-            } else if msumd::is_md_rom(&path) {
+            } else if discgame::is_md_rom(&path) {
                 roms.push(path);
+            } else if discgame::is_lone_chd(&path) {
+                chds.push(path);
             }
         }
     }
-    roms
+    (roms, chds)
 }

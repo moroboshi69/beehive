@@ -303,7 +303,7 @@ fn pack_inner(
         title: opts.title.clone().or_else(|| Some(folder.base_name.clone())),
         created_by: Some(format!("beehive {}", env!("CARGO_PKG_VERSION"))),
         system: System::Snes,
-        rom: rom_entry,
+        rom: Some(rom_entry),
         data: data_entry,
         disc: None,
         tracks: encoded.iter().map(|t| t.entry.clone()).collect(),
@@ -327,7 +327,7 @@ fn pack_inner(
         zip.start_file(MANIFEST_PATH, stored(false))?;
         zip.write_all(serde_json::to_string_pretty(&manifest)?.as_bytes())?;
 
-        zip.start_file(&manifest.rom.path, stored(false))?;
+        zip.start_file(&manifest.rom.as_ref().expect("MSU-1 packs have a ROM").path, stored(false))?;
         zip.write_all(&rom_bytes)?;
 
         if let (Some(entry), Some(path)) = (&manifest.data, &folder.data) {

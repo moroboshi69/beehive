@@ -1,14 +1,14 @@
-//! Beehive: packs MSU-1 games into single `.hive` files. See SPEC.md in the repo root.
+//! Beehive: packs MSU-1, MSU-MD and Sega CD games into single `.hive` files. See SPEC.md in the repo root.
 //!
 //! This library holds everything; `main.rs` is a thin command-line front end, and the
-//! future desktop GUI will use the same library.
+//! desktop app (gui/) uses the same library.
 
 pub mod audio;
 pub mod disc;
+pub mod discgame;
 pub mod game;
 pub mod manifest;
 pub mod msu;
-pub mod msumd;
 pub mod pack;
 pub mod seekable;
 pub mod testpack;

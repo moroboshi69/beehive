@@ -5,7 +5,8 @@ emulation-only forks of two libretro cores:
 
 - **SNES MSU-1** games (the ROM, the `.msu` data file and all its `.pcm` audio tracks), played
   by [Snes9x Beehive](https://github.com/moroboshi69/snes9x-beehive).
-- **Mega Drive MSU-MD** games (the `.md` ROM and its `.chd` CD image of music), played by
+- **Mega Drive MSU-MD** games (the `.md` ROM and its `.chd` CD image of music) and
+  **Sega CD** games (a `.chd` alone), played by
   [Genesis Plus GX Beehive](https://github.com/moroboshi69/genesis-plus-gx-beehive).
 
 MSU-1 packs are often 1–2 GB of uncompressed PCM audio. With lossy audio (Ogg Vorbis) a
@@ -22,7 +23,8 @@ The packager works, and the emulator core plays `.hive` packs (zstd data, FLAC a
 - [x] snes9x libretro core fork that reads `.hive` files (all 5 milestones done; 60 fps on an RK3326 handheld): [plan](docs/CORE_PLAN.md), fork at [moroboshi69/snes9x-beehive](https://github.com/moroboshi69/snes9x-beehive) (branch `beehive`)
 - [x] Desktop app for the packager, for many games at once (in [gui/](gui/))
 - [x] MSU-MD packs (`.md` + `.chd`): packager, spec ([SPEC.md §9](SPEC.md)), and a Genesis Plus GX fork that plays them, at [moroboshi69/genesis-plus-gx-beehive](https://github.com/moroboshi69/genesis-plus-gx-beehive) (branch `beehive`)
-- [ ] Desktop app: MSU-MD games
+- [x] Desktop app: MSU-MD games
+- [x] Sega CD packs (`.chd`): packager, spec ([SPEC.md §10](SPEC.md)), the desktop app, and the same Genesis Plus GX fork
 
 ## Building and using the packager
 
@@ -59,6 +61,23 @@ there is one, is kept as-is.
 To play a pack, load it with the Genesis Plus GX Beehive core. Like any MSU-MD game it needs
 a Sega CD BIOS (`bios_CD_U.bin`, `bios_CD_E.bin` or `bios_CD_J.bin`) in RetroArch's system
 folder.
+
+## Sega CD
+
+```sh
+./target/release/beehive pack "Sonic CD (Europe).chd"
+```
+
+A `.chd` with no Mega Drive ROM of the same name next to it is packed as a Sega CD game if
+its first track is a Sega CD data track (other discs are skipped when you pack a folder).
+The data track is compressed with seekable zstd (`--zstd-level`, 19 by default), after
+dropping each sector's 304 bytes of sync, header and error correction when every sector is
+plain Mode 1, as on every Sega CD disc so far; the CD audio tracks become Ogg Vorbis as for
+MSU-MD. A pack is usually a quarter of the `.chd`: Sonic CD goes from 333 MB to 81 MB.
+
+The Genesis Plus GX Beehive core boots a Sega CD pack like the `.chd`, with the BIOS for the
+game's region (`bios_CD_U.bin`, `bios_CD_E.bin` or `bios_CD_J.bin`). For a game on several
+discs, pack each disc and list the packs in an `.m3u` file, as you would the `.chd` files.
 
 ## The desktop app
 

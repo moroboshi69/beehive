@@ -39,9 +39,11 @@ pub fn verify(path: &Path) -> Result<Manifest> {
         }
     }
 
-    let rom = read_entry(&mut zip, &manifest.rom.path)?;
-    if hex::encode(Sha1::digest(&rom)) != manifest.rom.sha1 {
-        bail!("ROM checksum doesn't match the manifest");
+    if let Some(rom_entry) = &manifest.rom {
+        let rom = read_entry(&mut zip, &rom_entry.path)?;
+        if hex::encode(Sha1::digest(&rom)) != rom_entry.sha1 {
+            bail!("ROM checksum doesn't match the manifest");
+        }
     }
 
     if let Some(data) = &manifest.data {
@@ -49,11 +51,13 @@ pub fn verify(path: &Path) -> Result<Manifest> {
     }
 
     if let Some(d) = manifest.disc.as_ref().and_then(|d| d.data.as_ref()) {
-        let data = read_entry(&mut zip, &d.path)?;
-        if data.len() as u64 != d.sectors * u64::from(d.sector_size) || hex::encode(Sha1::digest(&data)) != d.sha1
-        {
-            bail!("the disc's data track doesn't match the manifest");
-        }
+        let as_data = DataEntry {
+            path: d.path.clone(),
+            codec: d.codec,
+            size: d.sectors * u64::from(d.sector_size),
+            sha1: d.sha1.clone(),
+        };
+        verify_data(&read_entry(&mut zip, &d.path)?, &as_data).context("the disc's data track")?;
     }
 
     for t in &manifest.tracks {

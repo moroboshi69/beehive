@@ -226,3 +226,43 @@ An audio-only disc has no `disc.data` and no `disc/data.bin`; its TOC starts wit
 
 The reader loads the cartridge ROM from `rom.path`, boots from cartridge with Mega-CD hardware
 present (Mode 1), and mounts the pack's disc in place of `Game.chd`.
+
+## 10. Disc packs: Sega CD (Mega-CD)
+
+A Sega CD game is a CD image alone, usually `Game.chd`: track 1 is the data track the
+console boots from, and the other tracks are CD audio. Its pack is a disc pack (§9) with no
+cartridge ROM and a compressed data track.
+
+```json
+{
+  "format": "beehive",
+  "version": 1,
+  "system": "megacd",
+  "title": "Example (USA)",
+  "disc": {
+    "data": { "path": "disc/data.zst", "codec": "zstd-seekable", "sector_size": 2048, "mode": 1,
+              "sectors": 56014, "sha1": "…" },
+    "toc": [
+      { "number": 1, "type": "data",  "start": 0,     "end": 56014 },
+      { "number": 2, "type": "audio", "start": 56164, "end": 60012 }
+    ],
+    "end": 60012
+  },
+  "tracks": [
+    { "number": 2, "path": "tracks/2.ogg", "codec": "vorbis", "samples": 2262624, "loop": 0, "audio_sha1": "…" }
+  ]
+}
+```
+
+| Field | Rule |
+|---|---|
+| `system` | `"megacd"`. |
+| `rom` | Absent: the disc is the whole game. (`snes` and `megadrive` packs must have one.) |
+| `disc.data` | Required. Same fields as §9, plus `codec`. |
+| `disc.data.codec` | `"raw"` (the default when absent: the entry is the sectors as-is) or `"zstd-seekable"` (the sectors compressed in the seekable format of §5). `sha1` and `sectors` × `sector_size` always describe the uncompressed sectors. |
+| `disc.data.sector_size` | As §9. A packer may store a raw (2352-byte) Mode 1 track as 2048-byte sectors, its user data only, when every sector is Mode 1: the sync pattern, header, EDC and ECC are never read by the emulator. A track holding any other sector is stored raw. |
+| `disc.toc`, `disc.end`, `tracks` | As §9. |
+
+Beehive writes Sega CD data tracks as `zstd-seekable`, in frames of 256 KiB, and keeps MSU-MD
+data tracks `raw`. The reader boots the disc as a Sega CD (the console's BIOS starts it),
+just as it would boot the `.chd`; `.m3u` lists of packs work for multi-disc games.

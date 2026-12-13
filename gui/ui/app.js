@@ -80,14 +80,14 @@ async function scan(path) {
 }
 
 async function pickFolder() {
-  const path = await T.dialog.open({ directory: true, title: "Choose a folder of MSU-1 or MSU-MD games" });
+  const path = await T.dialog.open({ directory: true, title: "Choose a folder of MSU-1, MSU-MD or Sega CD games" });
   if (path) scan(path);
 }
 
 async function pickMsu() {
   const path = await T.dialog.open({
     title: "Choose a game's .msu, .md or .chd file",
-    filters: [{ name: "MSU-1 or MSU-MD game", extensions: ["msu", "md", "gen", "chd"] }],
+    filters: [{ name: "MSU-1, MSU-MD or Sega CD game", extensions: ["msu", "md", "gen", "chd"] }],
   });
   if (path) scan(path);
 }
@@ -169,13 +169,15 @@ function renderGames() {
 
     const info = el("div");
     info.append(el("div", "game-name", g.name));
-    const parts = [g.system === "megadrive" ? "Mega Drive" : "SNES", plural(g.tracks, "track"), `${duration(g.audioSeconds)} of music`];
+    const system = { megadrive: "Mega Drive", megacd: "Sega CD" }[g.system] || "SNES";
+    const parts = [system, plural(g.tracks, "track"), `${duration(g.audioSeconds)} of music`];
     if (g.dataBytes) parts.push(`data ${bytes(g.dataBytes)}`);
     if (g.folder) parts.push(`in ${g.folder}`);
     info.append(el("div", "game-sub", parts.join(" · ")));
     if (g.noFlac && state.preset === "archival") {
-      const n = el("div", "game-note", "Packs at Balanced (no FLAC for MSU-MD)");
-      n.title = "Genesis Plus GX can't play FLAC, so MSU-MD games are packed with Balanced (Vorbis) instead.";
+      const kind = g.system === "megacd" ? "Sega CD" : "MSU-MD";
+      const n = el("div", "game-note", `Packs at Balanced (no FLAC for ${kind})`);
+      n.title = `Genesis Plus GX can't play FLAC, so ${kind} games are packed with Balanced (Vorbis) instead.`;
       info.append(n);
     }
     if (g.warnings.length) {

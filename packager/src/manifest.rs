@@ -20,10 +20,12 @@ pub struct Manifest {
     /// Which console the pack is for. Absent means SNES (packs from before this field).
     #[serde(default, skip_serializing_if = "System::is_snes")]
     pub system: System,
-    pub rom: RomEntry,
+    /// The cartridge ROM. Absent only in Sega CD packs, where the disc is the game.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rom: Option<RomEntry>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data: Option<DataEntry>,
-    /// The CD of a disc pack (MSU-MD), SPEC.md §9.
+    /// The CD of a disc pack (MSU-MD, Sega CD), SPEC.md §9 and §10.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub disc: Option<DiscEntry>,
     #[serde(default)]
@@ -38,6 +40,8 @@ pub enum System {
     Snes,
     /// Sega Mega Drive with MSU-MD (a cartridge playing CD audio through the Mega-CD).
     Megadrive,
+    /// Sega CD / Mega-CD: a disc game, no cartridge.
+    Megacd,
 }
 
 impl System {
@@ -62,6 +66,9 @@ pub struct DiscEntry {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DiscData {
     pub path: String,
+    /// How the entry stores the sectors; absent means raw (§9 packs).
+    #[serde(default = "DataCodec::raw", skip_serializing_if = "DataCodec::is_raw")]
+    pub codec: DataCodec,
     /// 2048 (user data only) or 2352 (raw sectors).
     pub sector_size: u32,
     /// 1 or 2.
@@ -99,6 +106,15 @@ pub struct RomEntry {
 pub enum DataCodec {
     Raw,
     ZstdSeekable,
+}
+
+impl DataCodec {
+    fn raw() -> Self {
+        DataCodec::Raw
+    }
+    fn is_raw(&self) -> bool {
+        *self == DataCodec::Raw
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -190,14 +206,22 @@ impl Manifest {
     /// SPEC.md §9's rules for disc packs.
     fn validate_disc(&self) -> anyhow::Result<()> {
         use anyhow::bail;
+        match (self.system, &self.rom) {
+            (System::Megacd, Some(_)) => bail!("a Sega CD pack has no cartridge ROM"),
+            (System::Snes | System::Megadrive, None) => bail!("the pack has no ROM"),
+            _ => {}
+        }
         let Some(disc) = &self.disc else {
-            if self.system == System::Megadrive {
-                bail!("a Mega Drive pack must have a disc");
+            if self.system != System::Snes {
+                bail!("a Mega Drive or Sega CD pack must have a disc");
             }
             return Ok(());
         };
-        if self.system != System::Megadrive {
-            bail!("only Mega Drive packs have a disc");
+        if self.system == System::Snes {
+            bail!("SNES packs have no disc");
+        }
+        if self.system == System::Megacd && disc.data.is_none() {
+            bail!("a Sega CD disc must start with a data track");
         }
         if self.data.is_some() {
             bail!("a disc pack has no MSU-1 data file");
@@ -251,7 +275,7 @@ impl Manifest {
 
     /// Every payload path the manifest refers to.
     pub fn entry_paths(&self) -> impl Iterator<Item = &str> {
-        std::iter::once(self.rom.path.as_str())
+        self.rom.iter().map(|r| r.path.as_str())
             .chain(self.data.iter().map(|d| d.path.as_str()))
             .chain(self.disc.iter().filter_map(|d| d.data.as_ref()).map(|d| d.path.as_str()))
             .chain(self.tracks.iter().map(|t| t.path.as_str()))

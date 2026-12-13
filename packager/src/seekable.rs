@@ -36,22 +36,39 @@ pub fn compress_with(
 ) -> Result<u64> {
     let mut consumed = 0u64;
     let mut table: Vec<(u32, u32)> = Vec::new();
-    let mut buf = vec![0u8; frame_size];
     let mut written = 0u64;
-    let mut compressor = zstd::bulk::Compressor::new(level)?;
-    loop {
-        let n = read_full(&mut input, &mut buf)?;
-        if n == 0 {
-            break;
+    // Frames are independent, so a batch of them is compressed in parallel and written
+    // in order: the output is the same as compressing one frame at a time.
+    let batch = rayon::current_num_threads().max(1) * 2;
+    let mut chunks: Vec<Vec<u8>> = Vec::with_capacity(batch);
+    let mut last = false;
+    while !last {
+        chunks.clear();
+        while chunks.len() < batch {
+            let mut chunk = vec![0u8; frame_size];
+            let n = read_full(&mut input, &mut chunk)?;
+            if n == 0 {
+                last = true;
+                break;
+            }
+            chunk.truncate(n);
+            chunks.push(chunk);
+            if n < frame_size {
+                last = true;
+                break;
+            }
         }
-        let frame = compressor.compress(&buf[..n])?;
-        out.write_all(&frame)?;
-        written += frame.len() as u64;
-        table.push((frame.len() as u32, n as u32));
-        consumed += n as u64;
-        progress(consumed)?;
-        if n < frame_size {
-            break;
+        use rayon::prelude::*;
+        let frames: Vec<Vec<u8>> =
+            chunks.par_iter().map(|c| zstd::bulk::compress(c, level)).collect::<std::io::Result<_>>()?;
+        for (chunk, frame) in chunks.iter().zip(&frames) {
+            out.write_all(frame)?;
+            written += frame.len() as u64;
+            table.push((frame.len() as u32, chunk.len() as u32));
+            consumed += chunk.len() as u64;
+        }
+        if !chunks.is_empty() {
+            progress(consumed)?;
         }
     }
 
