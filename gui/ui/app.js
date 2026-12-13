@@ -18,7 +18,7 @@ const STEPS = [
   { id: "archival", name: "Lossless", desc: "FLAC · 300–380 MB per hour · exactly the original (SNES MSU-1 only)" },
 ];
 const stepName = (id) => (STEPS.find((s) => s.id === id) || STEPS[3]).name;
-const SYSTEMS = { snes: "SNES", megadrive: "Mega Drive", megacd: "Sega CD" };
+const SYSTEMS = { snes: "SNES", megadrive: "Mega Drive", megacd: "Sega CD", pcecd: "PC Engine CD" };
 
 const saved = (key, fallback) => {
   try { const v = localStorage.getItem(`beehive.${key}`); return v === null ? fallback : JSON.parse(v); } catch { return fallback; }
@@ -130,7 +130,7 @@ async function addPaths(paths) {
 }
 
 async function pickFolder() {
-  const paths = await T.dialog.open({ directory: true, multiple: true, title: "Add folders of MSU-1, MSU-MD or Sega CD games" });
+  const paths = await T.dialog.open({ directory: true, multiple: true, title: "Add folders of MSU-1, MSU-MD, Sega CD or PC Engine CD games" });
   if (paths) addPaths([].concat(paths));
 }
 
@@ -138,7 +138,7 @@ async function pickFile() {
   const paths = await T.dialog.open({
     title: "Add games: their .msu, .md or .chd files",
     multiple: true,
-    filters: [{ name: "MSU-1, MSU-MD or Sega CD game", extensions: ["msu", "md", "gen", "chd"] }],
+    filters: [{ name: "MSU-1, MSU-MD, Sega CD or PC Engine CD game", extensions: ["msu", "md", "gen", "chd"] }],
   });
   if (paths) addPaths([].concat(paths));
 }

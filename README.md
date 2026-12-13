@@ -1,13 +1,15 @@
 # Beehive
 
 Beehive packs a game with streamed audio into a single compressed **`.hive`** file, for
-emulation-only forks of two libretro cores:
+emulation-only forks of three libretro cores:
 
 - **SNES MSU-1** games (the ROM, the `.msu` data file and all its `.pcm` audio tracks), played
   by [Snes9x Beehive](https://github.com/moroboshi69/snes9x-beehive).
 - **Mega Drive MSU-MD** games (the `.md` ROM and its `.chd` CD image of music) and
   **Sega CD** games (a `.chd` alone), played by
   [Genesis Plus GX Beehive](https://github.com/moroboshi69/genesis-plus-gx-beehive).
+- **PC Engine CD** games (a `.chd` alone), played by
+  [Beetle PCE Fast Beehive](https://github.com/moroboshi69/beetle-pce-fast-beehive).
 
 MSU-1 packs are often 1–2 GB of uncompressed PCM audio. With lossy audio (Ogg Vorbis) a
 `.hive` is usually ~100 MB per game; with lossless audio (FLAC) it's about half the
@@ -25,6 +27,7 @@ The packager works, and the emulator core plays `.hive` packs (zstd data, FLAC a
 - [x] MSU-MD packs (`.md` + `.chd`): packager, spec ([SPEC.md §9](SPEC.md)), and a Genesis Plus GX fork that plays them, at [moroboshi69/genesis-plus-gx-beehive](https://github.com/moroboshi69/genesis-plus-gx-beehive) (branch `beehive`)
 - [x] Desktop app: MSU-MD games
 - [x] Sega CD packs (`.chd`): packager, spec ([SPEC.md §10](SPEC.md)), the desktop app, and the same Genesis Plus GX fork
+- [x] PC Engine CD packs (`.chd`): packager, spec ([SPEC.md §11](SPEC.md)), the desktop app, and a Beetle PCE Fast fork that plays them, at [moroboshi69/beetle-pce-fast-beehive](https://github.com/moroboshi69/beetle-pce-fast-beehive) (branch `beehive`)
 
 ## Building and using the packager
 
@@ -91,17 +94,36 @@ The Genesis Plus GX Beehive core boots a Sega CD pack like the `.chd`, with the 
 game's region (`bios_CD_U.bin`, `bios_CD_E.bin` or `bios_CD_J.bin`). For a game on several
 discs, pack each disc and list the packs in an `.m3u` file, as you would the `.chd` files.
 
+## PC Engine CD
+
+```sh
+./target/release/beehive pack "Gate of Thunder (Japan).chd"
+```
+
+A `.chd` alone is packed as a PC Engine CD game if its first data track is a PC Engine
+CD's. All of its data tracks (a disc can have several, anywhere) go into one seekable-zstd
+stream, stored as 2048-byte user data whenever a sector's sync, header and error correction
+can be rebuilt from it; the few sectors that can't (some discs have blank ones) are kept
+whole beside it. The CD audio becomes Ogg Vorbis, as for Sega CD games (no Lossless: Beetle
+PCE Fast has no FLAC decoder). A pack is usually a fifth of the `.chd`: Gate of Thunder goes
+from 320 MB to 50 MB.
+
+The Beetle PCE Fast Beehive core plays a pack like the `.chd`, with the same BIOS
+(`syscard3.pce`) in RetroArch's system folder: it rebuilds every sector, pregap and
+sub-channel exactly as it reads them from the `.chd`. Multi-disc games work with an `.m3u`
+list of packs.
+
 ## The desktop app
 
-The Beehive app packs many games in one go. Drag folders or game files (`.msu`, `.md`, `.chd`)
+The Beehive app packs many games in one go. Drag folders or game files (`.msu`, `.md`, `.chd`: MSU-1, MSU-MD, Sega CD and PC Engine CD games)
 anywhere onto the window, or use Add folder / Add game file; every drop or pick adds the games
 it finds to the queue, from as many folders as you like. "Include subfolders" also searches
 the folders inside. Files that can't be used (an `.msu` with no ROM next to it, say) are
 listed with the reason.
 
 - **Audio quality** is a slider with the seven steps above. Each game in the queue shows its
-  estimated pack size and can have its own quality instead of the slider's. Mega Drive and
-  Sega CD games pack at High when Lossless is chosen.
+  estimated pack size and can have its own quality instead of the slider's. Mega Drive,
+  Sega CD and PC Engine CD games pack at High when Lossless is chosen.
 - **Pack** works through the queue one game at a time, showing each game's progress. Games
   added while it packs join the end of the queue; Stop puts the current game back to waiting.
   A game that fails shows why, with Try again.

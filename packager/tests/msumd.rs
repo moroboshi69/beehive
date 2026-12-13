@@ -107,6 +107,7 @@ fn finds_every_kind_of_game_together() {
                 Game::Msu1(_) => "msu-1",
                 Game::MsuMd(_) => "msu-md",
                 Game::SegaCd(_) => "sega cd",
+                Game::PceCd(_) => "pc engine cd",
             };
             (g.name(), kind)
         })

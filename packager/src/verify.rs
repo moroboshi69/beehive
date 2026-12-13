@@ -58,6 +58,12 @@ pub fn verify(path: &Path) -> Result<Manifest> {
             sha1: d.sha1.clone(),
         };
         verify_data(&read_entry(&mut zip, &d.path)?, &as_data).context("the disc's data track")?;
+        if let Some(x) = &d.exceptions {
+            let raw = read_entry(&mut zip, &x.path)?;
+            if raw.len() != x.sectors.len() * crate::cdsector::RAW || hex::encode(Sha1::digest(&raw)) != x.sha1 {
+                bail!("the disc's exception sectors don't match the manifest");
+            }
+        }
     }
 
     for t in &manifest.tracks {

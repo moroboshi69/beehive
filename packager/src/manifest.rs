@@ -20,12 +20,12 @@ pub struct Manifest {
     /// Which console the pack is for. Absent means SNES (packs from before this field).
     #[serde(default, skip_serializing_if = "System::is_snes")]
     pub system: System,
-    /// The cartridge ROM. Absent only in Sega CD packs, where the disc is the game.
+    /// The cartridge ROM. Absent in Sega CD and PC Engine CD packs, where the disc is the game.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rom: Option<RomEntry>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data: Option<DataEntry>,
-    /// The CD of a disc pack (MSU-MD, Sega CD), SPEC.md §9 and §10.
+    /// The CD of a disc pack (MSU-MD, Sega CD, PC Engine CD), SPEC.md §9–§11.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub disc: Option<DiscEntry>,
     #[serde(default)]
@@ -42,6 +42,8 @@ pub enum System {
     Megadrive,
     /// Sega CD / Mega-CD: a disc game, no cartridge.
     Megacd,
+    /// PC Engine CD-ROM² / TurboGrafx-CD: a disc game, no cartridge (SPEC.md §11).
+    Pcecd,
 }
 
 impl System {
@@ -62,7 +64,8 @@ pub struct DiscEntry {
     pub end: u64,
 }
 
-/// The data track's sectors, back to back.
+/// The data track's sectors, back to back. On a PC Engine CD, every data track's sectors
+/// (with each one's stored pregap) in disc order.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DiscData {
     pub path: String,
@@ -74,6 +77,22 @@ pub struct DiscData {
     /// 1 or 2.
     pub mode: u8,
     pub sectors: u64,
+    pub sha1: String,
+    /// Data sectors that can't be rebuilt from their user data, stored whole (PC Engine
+    /// CD packs with 2048-byte sectors only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exceptions: Option<Exceptions>,
+}
+
+/// Most exception sectors a pack may have (the core keeps them all in memory).
+pub const MAX_EXCEPTIONS: usize = 4096;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Exceptions {
+    /// Entry holding each listed sector's 2352 raw bytes, in order.
+    pub path: String,
+    /// Their LBAs, ascending.
+    pub sectors: Vec<u64>,
     pub sha1: String,
 }
 
@@ -93,6 +112,22 @@ pub struct TocEntry {
     pub start: u64,
     /// One past the last sector.
     pub end: u64,
+    /// Sectors just before `start` whose contents are in the pack too (the start of the
+    /// track's audio, or its data); the rest of the gap before `start` is generated.
+    /// PC Engine CD packs only.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub pregap: u64,
+}
+
+fn is_zero(v: &u64) -> bool {
+    *v == 0
+}
+
+impl TocEntry {
+    /// Sectors whose contents are in the pack: the stored pregap and the track.
+    pub fn stored_sectors(&self) -> u64 {
+        self.end - self.start + self.pregap
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -203,25 +238,26 @@ impl Manifest {
         Ok(())
     }
 
-    /// SPEC.md §9's rules for disc packs.
+    /// SPEC.md §9–§11's rules for disc packs.
     fn validate_disc(&self) -> anyhow::Result<()> {
         use anyhow::bail;
-        match (self.system, &self.rom) {
-            (System::Megacd, Some(_)) => bail!("a Sega CD pack has no cartridge ROM"),
-            (System::Snes | System::Megadrive, None) => bail!("the pack has no ROM"),
+        let disc_only = matches!(self.system, System::Megacd | System::Pcecd);
+        match (disc_only, &self.rom) {
+            (true, Some(_)) => bail!("a Sega CD or PC Engine CD pack has no cartridge ROM"),
+            (false, None) => bail!("the pack has no ROM"),
             _ => {}
         }
         let Some(disc) = &self.disc else {
             if self.system != System::Snes {
-                bail!("a Mega Drive or Sega CD pack must have a disc");
+                bail!("a Mega Drive, Sega CD or PC Engine CD pack must have a disc");
             }
             return Ok(());
         };
         if self.system == System::Snes {
             bail!("SNES packs have no disc");
         }
-        if self.system == System::Megacd && disc.data.is_none() {
-            bail!("a Sega CD disc must start with a data track");
+        if disc_only && disc.data.is_none() {
+            bail!("a Sega CD or PC Engine CD disc needs a data track");
         }
         if self.data.is_some() {
             bail!("a disc pack has no MSU-1 data file");
@@ -231,17 +267,44 @@ impl Manifest {
             {
                 bail!("unsupported data track format ({} byte sectors, mode {})", d.sector_size, d.mode);
             }
+            if self.system == System::Pcecd && d.mode != 1 {
+                bail!("PC Engine CD data tracks are Mode 1");
+            }
+            if let Some(x) = &d.exceptions {
+                if self.system != System::Pcecd || d.sector_size != 2048 {
+                    bail!("only PC Engine CD packs with 2048-byte data sectors list exception sectors");
+                }
+                if x.sectors.is_empty() || x.sectors.len() > MAX_EXCEPTIONS || x.sectors.windows(2).any(|w| w[0] >= w[1]) {
+                    bail!("the disc's exception sectors are out of order or too many");
+                }
+                for &lba in &x.sectors {
+                    let inside = disc.toc.iter().any(|t| {
+                        t.kind == TocTrackType::Data && lba + t.pregap >= t.start && lba < t.end
+                    });
+                    if !inside {
+                        bail!("exception sector {lba} isn't in a data track");
+                    }
+                }
+            }
         }
+        let pce = self.system == System::Pcecd;
         let mut prev_end = 0;
         for (i, t) in disc.toc.iter().enumerate() {
             if t.number as usize != i + 1 || t.number > 99 {
                 bail!("disc track {} is out of order", t.number);
             }
-            let want = if i == 0 && disc.data.is_some() { TocTrackType::Data } else { TocTrackType::Audio };
-            if t.kind != want {
-                bail!("disc track {} must be {:?}", t.number, want);
+            // Mega Drive and Sega CD discs may hold data in track 1 only; a PC Engine CD
+            // anywhere.
+            if !pce {
+                let want = if i == 0 && disc.data.is_some() { TocTrackType::Data } else { TocTrackType::Audio };
+                if t.kind != want {
+                    bail!("disc track {} must be {:?}", t.number, want);
+                }
+                if t.pregap != 0 {
+                    bail!("disc track {}: only PC Engine CD packs store pregaps", t.number);
+                }
             }
-            if t.start < prev_end || t.end < t.start {
+            if t.start < prev_end || t.end < t.start || t.start - prev_end < t.pregap || (i == 0 && t.pregap != 0) {
                 bail!("disc track {} overlaps the one before or ends before it starts", t.number);
             }
             prev_end = t.end;
@@ -251,19 +314,22 @@ impl Manifest {
             bail!("the disc's first track must start at sector 0");
         }
         if let Some(d) = &disc.data {
-            if first.end - first.start != d.sectors {
+            let sectors: u64 = disc.toc.iter().filter(|t| t.kind == TocTrackType::Data).map(TocEntry::stored_sectors).sum();
+            if sectors == 0 || sectors != d.sectors {
                 bail!("the data track's sectors don't match the table of contents");
             }
+        } else if disc.toc.iter().any(|t| t.kind == TocTrackType::Data) {
+            bail!("the disc has a data track but the pack has no data");
         }
         if disc.end < prev_end || disc.end > 99 * 60 * 75 {
             bail!("the disc's lead-out is wrong");
         }
-        let audio = &disc.toc[usize::from(disc.data.is_some())..];
+        let audio: Vec<&TocEntry> = disc.toc.iter().filter(|t| t.kind == TocTrackType::Audio).collect();
         for t in &self.tracks {
             let Some(cd) = audio.iter().find(|a| u16::from(a.number) == t.number) else {
                 bail!("track {} isn't an audio track on the disc", t.number);
             };
-            if t.samples != (cd.end - cd.start) * crate::disc::FRAMES_PER_SECTOR || t.loop_start != 0 {
+            if t.samples != cd.stored_sectors() * crate::disc::FRAMES_PER_SECTOR || t.loop_start != 0 {
                 bail!("track {}'s length doesn't match the table of contents", t.number);
             }
         }
@@ -278,6 +344,13 @@ impl Manifest {
         self.rom.iter().map(|r| r.path.as_str())
             .chain(self.data.iter().map(|d| d.path.as_str()))
             .chain(self.disc.iter().filter_map(|d| d.data.as_ref()).map(|d| d.path.as_str()))
+            .chain(
+                self.disc
+                    .iter()
+                    .filter_map(|d| d.data.as_ref())
+                    .filter_map(|d| d.exceptions.as_ref())
+                    .map(|x| x.path.as_str()),
+            )
             .chain(self.tracks.iter().map(|t| t.path.as_str()))
     }
 }

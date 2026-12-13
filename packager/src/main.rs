@@ -4,7 +4,8 @@ use beehive::pack::{human, pack, PackOptions, Preset};
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
 
-/// Pack MSU-1 (SNES) and MSU-MD (Mega Drive) games into single compressed .hive files.
+/// Pack MSU-1 (SNES), MSU-MD (Mega Drive), Sega CD and PC Engine CD games into single
+/// compressed .hive files.
 #[derive(Parser)]
 #[command(version)]
 struct Cli {
@@ -14,7 +15,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Pack a game into a .hive file: MSU-1 (ROM + .msu + -N.pcm) or MSU-MD (.md + .chd)
+    /// Pack a game into a .hive file: MSU-1 (ROM + .msu + -N.pcm), MSU-MD (.md + .chd),
+    /// or a Sega CD or PC Engine CD disc (.chd)
     Pack {
         /// A game's .msu, .md or .chd file, or a folder holding one game
         input: PathBuf,
@@ -80,6 +82,7 @@ fn main() -> Result<()> {
                 System::Snes => "SNES (MSU-1)",
                 System::Megadrive => "Mega Drive (MSU-MD)",
                 System::Megacd => "Sega CD",
+                System::Pcecd => "PC Engine CD",
             };
             println!("System:  {system}");
             if let Some(rom) = &m.rom {
@@ -88,7 +91,8 @@ fn main() -> Result<()> {
             if let Some(d) = &m.disc {
                 let data = match &d.data {
                     Some(data) => format!(
-                        "data track {} sectors of {} bytes{}",
+                        "{} {} sectors of {} bytes{}",
+                        if d.toc.iter().filter(|t| t.kind == beehive::manifest::TocTrackType::Data).count() > 1 { "data tracks" } else { "data track" },
                         data.sectors,
                         data.sector_size,
                         if data.codec == DataCodec::ZstdSeekable { ", zstd" } else { "" }

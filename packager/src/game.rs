@@ -1,5 +1,5 @@
-//! Any game Beehive can pack: an MSU-1 (SNES) game, an MSU-MD (Mega Drive) game, or a
-//! Sega CD game.
+//! Any game Beehive can pack: an MSU-1 (SNES) game, an MSU-MD (Mega Drive) game, a
+//! Sega CD game or a PC Engine CD game.
 
 use crate::discgame::{self, DiscGame};
 use crate::msu::{self, GameProblem, MsuFolder};
@@ -15,17 +15,19 @@ pub enum Game {
     MsuMd(DiscGame),
     /// A Sega CD disc.
     SegaCd(DiscGame),
+    /// A PC Engine CD (TurboGrafx-CD) disc.
+    PceCd(DiscGame),
 }
 
 impl Game {
     /// Opens one game: an `.msu`, a Mega Drive ROM, a `.chd` (MSU-MD if a ROM of the same
-    /// name is beside it, otherwise Sega CD), or a folder holding one game.
+    /// name is beside it, otherwise Sega CD or PC Engine CD), or a folder holding one game.
     pub fn open(path: &Path) -> Result<Game> {
         if path.is_file() {
             let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
             return match ext.as_str() {
                 "msu" => Ok(Game::Msu1(MsuFolder::from_msu(path)?)),
-                "chd" if discgame::is_lone_chd(path) => Ok(Game::SegaCd(DiscGame::open_segacd(path)?)),
+                "chd" if discgame::is_lone_chd(path) => open_lone_chd(path),
                 "chd" => Ok(Game::MsuMd(DiscGame::open_md(path)?)),
                 e if discgame::ROM_EXTENSIONS.contains(&e) => Ok(Game::MsuMd(DiscGame::open_md(path)?)),
                 _ => bail!("{} is not a folder, an .msu file, a Mega Drive ROM (.md) or a .chd", path.display()),
@@ -33,7 +35,7 @@ impl Game {
         }
         let mut games = find_games(path, false)?;
         match games.len() {
-            0 => bail!("no MSU-1, MSU-MD or Sega CD game found in {}", path.display()),
+            0 => bail!("no MSU-1, MSU-MD, Sega CD or PC Engine CD game found in {}", path.display()),
             1 => games.remove(0).map_err(|p| anyhow::anyhow!("{}", p.message)),
             n => bail!("{} holds {n} games; pass one game's .msu, .md or .chd file instead", path.display()),
         }
@@ -43,15 +45,15 @@ impl Game {
     pub fn name(&self) -> &str {
         match self {
             Game::Msu1(g) => &g.base_name,
-            Game::MsuMd(g) | Game::SegaCd(g) => &g.base_name,
+            Game::MsuMd(g) | Game::SegaCd(g) | Game::PceCd(g) => &g.base_name,
         }
     }
 
-    /// The file that stands for the game: its ROM, or a Sega CD game's `.chd`.
+    /// The file that stands for the game: its ROM, or a disc game's `.chd`.
     pub fn main_file(&self) -> &Path {
         match self {
             Game::Msu1(g) => &g.rom,
-            Game::MsuMd(g) | Game::SegaCd(g) => g.rom.as_deref().unwrap_or(&g.chd),
+            Game::MsuMd(g) | Game::SegaCd(g) | Game::PceCd(g) => g.rom.as_deref().unwrap_or(&g.chd),
         }
     }
 
@@ -65,15 +67,30 @@ impl Game {
     ) -> Result<PackReport> {
         match self {
             Game::Msu1(g) => crate::pack::pack_game(g, output, opts, progress, cancel),
-            Game::MsuMd(g) | Game::SegaCd(g) => discgame::pack_disc_game(g, output, opts, progress, cancel),
+            Game::MsuMd(g) | Game::SegaCd(g) | Game::PceCd(g) => discgame::pack_disc_game(g, output, opts, progress, cancel),
         }
+    }
+}
+
+/// A `.chd` with no Mega Drive ROM beside it: a Sega CD or a PC Engine CD game.
+fn open_lone_chd(path: &Path) -> Result<Game> {
+    let segacd = DiscGame::open_segacd(path);
+    if let Ok(g) = segacd {
+        return Ok(Game::SegaCd(g));
+    }
+    match DiscGame::open_pcecd(path) {
+        Ok(g) => Ok(Game::PceCd(g)),
+        Err(e) if format!("{e:#}").contains("isn't a PC Engine CD disc") => {
+            bail!("{} isn't a Sega CD or PC Engine CD disc", path.display())
+        }
+        Err(e) => Err(e),
     }
 }
 
 /// Every game in a folder (and its subfolders, if `recursive`), sorted by path: each
 /// `.msu` is an MSU-1 game, each Mega Drive ROM with a `.chd` of the same name is an
-/// MSU-MD game, and each other `.chd` that is a Sega CD disc is a Sega CD game (other
-/// discs are left out quietly). Games that can't be opened are returned as problems.
+/// MSU-MD game, and each other `.chd` that is a Sega CD or PC Engine CD disc is a game of
+/// that console (other discs are left out quietly). Games that can't be opened are returned as problems.
 pub fn find_games(dir: &Path, recursive: bool) -> Result<Vec<std::result::Result<Game, GameProblem>>> {
     let mut out: Vec<std::result::Result<Game, GameProblem>> = msu::find_games(dir, recursive)?
         .into_iter()
@@ -84,10 +101,10 @@ pub fn find_games(dir: &Path, recursive: bool) -> Result<Vec<std::result::Result
         out.push(DiscGame::open_md(&rom).map(Game::MsuMd).map_err(|e| GameProblem { path: rom, message: format!("{e:#}") }));
     }
     for chd in chds {
-        match DiscGame::open_segacd(&chd) {
-            Ok(g) => out.push(Ok(Game::SegaCd(g))),
+        match open_lone_chd(&chd) {
+            Ok(g) => out.push(Ok(g)),
             // A disc for another console isn't a problem worth showing.
-            Err(_) if !looks_broken(&chd) => {}
+            Err(e) if format!("{e:#}").contains("isn't a Sega CD or PC Engine CD disc") && !looks_broken(&chd) => {}
             Err(e) => out.push(Err(GameProblem { path: chd, message: format!("{e:#}") })),
         }
     }
@@ -98,7 +115,7 @@ pub fn find_games(dir: &Path, recursive: bool) -> Result<Vec<std::result::Result
 fn key(g: &std::result::Result<Game, GameProblem>) -> &Path {
     match g {
         Ok(Game::Msu1(f)) => f.data.as_deref().unwrap_or(&f.rom),
-        Ok(g @ (Game::MsuMd(_) | Game::SegaCd(_))) => g.main_file(),
+        Ok(g @ (Game::MsuMd(_) | Game::SegaCd(_) | Game::PceCd(_))) => g.main_file(),
         Err(p) => &p.path,
     }
 }

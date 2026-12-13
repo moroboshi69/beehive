@@ -1,4 +1,4 @@
-//! Beehive desktop app: a queue of MSU-1, MSU-MD and Sega CD games, gathered from any
+//! Beehive desktop app: a queue of MSU-1, MSU-MD, Sega CD and PC Engine CD games, gathered from any
 //! number of folders and game files, each packed into its own `.hive` in a destination
 //! folder. All the work is the `beehive` library; this file only connects it to the window
 //! (ui/), which keeps the queue and the history of packed games.
@@ -7,7 +7,7 @@
 
 use beehive::discgame::DiscGame;
 use beehive::game::{find_games, Game};
-use beehive::manifest::DataCodec;
+use beehive::manifest::{DataCodec, System};
 use beehive::msu::MsuFolder;
 use beehive::pack::{Cancelled, PackOptions, Preset, Progress};
 use serde::Serialize;
@@ -34,7 +34,7 @@ fn audio_rate(preset: Preset) -> f64 {
 }
 /// Rough share of the data file left after zstd; FMV data varies a lot.
 const DATA_RATIO: f64 = 0.75;
-/// Rough share of a Sega CD data track (2048-byte sectors) left after zstd.
+/// Rough share of a Sega CD or PC Engine CD data track (2048-byte sectors) left after zstd.
 const DISC_DATA_RATIO: f64 = 0.6;
 
 #[derive(Default)]
@@ -54,12 +54,12 @@ struct Queue {
 #[serde(rename_all = "camelCase")]
 struct GameInfo {
     id: usize,
-    /// "snes" (MSU-1), "megadrive" (MSU-MD) or "megacd" (Sega CD).
+    /// "snes" (MSU-1), "megadrive" (MSU-MD), "megacd" (Sega CD) or "pcecd" (PC Engine CD).
     system: &'static str,
     name: String,
     /// The folder the game's files are in.
     folder: String,
-    /// The file that stands for the game (its ROM, or a Sega CD game's .chd).
+    /// The file that stands for the game (its ROM, or a disc game's .chd).
     path: String,
     rom_name: String,
     tracks: usize,
@@ -67,7 +67,7 @@ struct GameInfo {
     source_bytes: u64,
     data_bytes: Option<u64>,
     warnings: Vec<String>,
-    /// MSU-MD and Sega CD: Genesis Plus GX can't play FLAC, so Lossless packs this game at
+    /// MSU-MD, Sega CD and PC Engine CD: their cores can't play FLAC, so Lossless packs this game at
     /// High.
     no_flac: bool,
     /// Estimated pack size at each quality step, by the step's name ("smallest" ...).
@@ -109,7 +109,7 @@ fn estimates(fixed: f64, audio_seconds: f64, no_flac: bool) -> BTreeMap<Preset, 
 fn describe(id: usize, g: &Game) -> GameInfo {
     match g {
         Game::Msu1(g) => describe_msu1(id, g),
-        Game::MsuMd(g) | Game::SegaCd(g) => describe_disc(id, g),
+        Game::MsuMd(g) | Game::SegaCd(g) | Game::PceCd(g) => describe_disc(id, g),
     }
 }
 
@@ -120,9 +120,10 @@ fn folder_of(p: &Path) -> String {
 fn describe_disc(id: usize, g: &DiscGame) -> GameInfo {
     let audio_seconds = g.audio_seconds();
     let main = g.rom.as_deref().unwrap_or(&g.chd);
-    let (system, fixed, data_bytes) = match &g.rom {
-        Some(rom) => ("megadrive", size(rom) as f64, None),
-        None => ("megacd", g.data_bytes() as f64 * DISC_DATA_RATIO, Some(g.data_bytes())),
+    let (system, fixed, data_bytes) = match (&g.rom, g.system()) {
+        (Some(rom), _) => ("megadrive", size(rom) as f64, None),
+        (None, System::Pcecd) => ("pcecd", g.data_bytes() as f64 * DISC_DATA_RATIO, Some(g.data_bytes())),
+        (None, _) => ("megacd", g.data_bytes() as f64 * DISC_DATA_RATIO, Some(g.data_bytes())),
     };
     GameInfo {
         id,
@@ -164,11 +165,11 @@ fn describe_msu1(id: usize, g: &MsuFolder) -> GameInfo {
     }
 }
 
-/// The quality a game is packed at: Genesis Plus GX has no FLAC decoder, so for MSU-MD
-/// and Sega CD games Lossless means High.
+/// The quality a game is packed at: Genesis Plus GX and Beetle PCE Fast have no FLAC
+/// decoder, so for MSU-MD, Sega CD and PC Engine CD games Lossless means High.
 fn preset_for(game: &Game, preset: Preset) -> Preset {
     match game {
-        Game::MsuMd(_) | Game::SegaCd(_) => preset.without_flac(),
+        Game::MsuMd(_) | Game::SegaCd(_) | Game::PceCd(_) => preset.without_flac(),
         Game::Msu1(_) => preset,
     }
 }
@@ -192,7 +193,7 @@ fn add_to_queue(queue: &mut Queue, path: &Path, recursive: bool) -> Result<AddRe
         let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
         if !matches!(ext.as_str(), "msu" | "md" | "gen" | "chd") {
             return Err(format!(
-                "{} isn't a folder, an .msu file, an MSU-MD game's .md or .chd, or a Sega CD .chd.",
+                "{} isn't a folder, an .msu file, an MSU-MD game's .md or .chd, or a Sega CD or PC Engine CD .chd.",
                 path.file_name().unwrap_or_default().to_string_lossy()
             ));
         }
@@ -467,6 +468,22 @@ mod tests {
         assert_eq!(info["dataBytes"], 300 * 2048);
         assert_eq!(info["noFlac"], true);
         assert_eq!(info["tracks"], 2);
+        assert_eq!(preset_for(&games[0], Preset::Archival), Preset::High);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A PC Engine CD disc shows as one, with all its data tracks' size.
+    #[test]
+    fn pc_engine_cd_games_are_listed_and_never_get_flac() {
+        let dir = temp("pce");
+        std::fs::copy(fixture("test-pcecd.chd"), dir.join("Fake PC Engine CD.chd")).unwrap();
+        let games: Vec<Game> = find_games(&dir, false).unwrap().into_iter().map(|g| g.unwrap()).collect();
+        assert_eq!(games.len(), 1);
+        let info = serde_json::to_value(describe(0, &games[0])).unwrap();
+        assert_eq!(info["system"], "pcecd");
+        assert_eq!(info["dataBytes"], 70 * 2048);
+        assert_eq!(info["noFlac"], true);
+        assert_eq!(info["tracks"], 3);
         assert_eq!(preset_for(&games[0], Preset::Archival), Preset::High);
         let _ = std::fs::remove_dir_all(&dir);
     }

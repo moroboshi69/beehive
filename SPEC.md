@@ -266,3 +266,65 @@ cartridge ROM and a compressed data track.
 Beehive writes Sega CD data tracks as `zstd-seekable`, in frames of 256 KiB, and keeps MSU-MD
 data tracks `raw`. The reader boots the disc as a Sega CD (the console's BIOS starts it),
 just as it would boot the `.chd`; `.m3u` lists of packs work for multi-disc games.
+
+## 11. Disc packs: PC Engine CD
+
+A PC Engine CD (CD-ROM², Super CD-ROM², Arcade CD-ROM²) game is a CD image alone, usually
+`Game.chd`. Unlike Sega CD discs, data tracks can be anywhere: most discs start with a short
+audio track (a warning for audio CD players), and some have several data tracks between
+audio tracks. Its pack is a disc pack (§9, §10) with no cartridge ROM; it is played by
+Beetle PCE Fast Beehive, which presents every sector, pregap and sub-channel as Beetle PCE
+Fast reads them from the `.chd`.
+
+```json
+{
+  "format": "beehive",
+  "version": 1,
+  "system": "pcecd",
+  "title": "Example (Japan)",
+  "disc": {
+    "data": { "path": "disc/data.zst", "codec": "zstd-seekable", "sector_size": 2048, "mode": 1,
+              "sectors": 7787, "sha1": "…",
+              "exceptions": { "path": "disc/exceptions.bin", "sectors": [7911], "sha1": "…" } },
+    "toc": [
+      { "number": 1, "type": "audio", "start": 0,     "end": 2675 },
+      { "number": 2, "type": "data",  "start": 2900,  "end": 7912 },
+      { "number": 3, "type": "audio", "start": 8062,  "end": 21000, "pregap": 150 },
+      { "number": 4, "type": "data",  "start": 21225, "end": 24000 }
+    ],
+    "end": 24000
+  },
+  "tracks": [
+    { "number": 1, "path": "tracks/1.ogg", "codec": "vorbis", "samples": 1572900, "loop": 0, "audio_sha1": "…" },
+    { "number": 3, "path": "tracks/3.ogg", "codec": "vorbis", "samples": 7695744, "loop": 0, "audio_sha1": "…" }
+  ]
+}
+```
+
+| Field | Rule |
+|---|---|
+| `system` | `"pcecd"`. |
+| `rom` | Absent. |
+| `disc.toc[]` | As §9, except that any track may be `"data"`. Track 1 starts at LBA 0. |
+| `disc.toc[].pregap` | Optional, default 0: how many sectors just before `start` the pack stores for this track (the CHD's stored pregap, `PGTYPE` starting with `V`, when it differs from what the reader would generate). At most `start` − the previous track's `end`. Never on track 1. |
+| `disc.data` | Required: every data track's stored sectors (`pregap` + `end` − `start` each), back to back in disc order, `sectors` in all. `mode` is 1. `sector_size` 2048 when every stored sector except the exceptions is a Mode 1 sector whose sync, header, EDC and ECC are what an encoder computes from its LBA and user data; otherwise 2352 (raw). `codec` as §10. |
+| `disc.data.exceptions` | Optional, only with `sector_size` 2048: the LBAs (ascending) of data sectors that don't rebuild from their user data, at most 4096; `path` holds their raw 2352 bytes each, in the same order. Each keeps its slot in `disc.data`, filled with its bytes 16–2063. `sha1` covers the entry. A track with more is stored raw instead. |
+| `tracks[]` | As §9, but `samples` = (`end` − `start` + `pregap`) × 588: an audio track's stored pregap is the start of its audio. |
+| `disc.end` | Lead-out LBA: the last track's `end` (PC Engine CDs have no postgaps). |
+
+The layout follows Beetle PCE Fast's reading of a CHD: each track's `start` is the previous
+track's end plus its pregap (150 sectors for track 1, so it starts at LBA 0; else the CHD's
+`PREGAP`). A pregap's sectors that the pack doesn't store are generated as Beetle generates
+them: silence before an audio track; before a data track, silence for its first 75 sectors
+if the previous track is audio, then empty Mode 1 sectors (zero user data with their LBA's
+header, EDC and ECC). On the discs seen so far the stored data-track pregaps (225 sectors)
+are exactly that, so packers leave them out; stored audio pregaps are kept only if they
+aren't pure silence.
+
+Beehive writes `disc.data` as `zstd-seekable` in frames of 256 KiB. Disc packs carry Vorbis
+audio only (Beetle PCE Fast has Tremor, no FLAC decoder). The reader boots the pack like the
+`.chd`, with the same PC Engine CD BIOS (`syscard3.pce`); `.m3u` lists of packs work.
+
+A data track is a PC Engine CD's if the user data of its second sector (sector 1) holds
+`PC Engine CD-ROM SYSTEM` at byte 32. Beehive packs a lone `.chd` as a PC Engine CD when its
+first data track has that text.

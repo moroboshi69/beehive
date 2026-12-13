@@ -124,12 +124,12 @@ fn sega_cd_packs_need_vorbis() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A `.chd` alone that isn't a Sega CD disc is refused with a reason.
+/// A `.chd` alone that is neither a Sega CD nor a PC Engine CD disc is refused with a reason.
 #[test]
 fn refuses_a_disc_that_isnt_sega_cd() {
     let dir = scratch("not-scd");
     let chd = copy_disc(&dir, "test-disc-audio.chd");
     let err = Game::open(&chd).unwrap_err();
-    assert!(format!("{err:#}").contains("isn't a Sega CD disc"), "{err:#}");
+    assert!(format!("{err:#}").contains("isn't a Sega CD or PC Engine CD disc"), "{err:#}");
     let _ = std::fs::remove_dir_all(&dir);
 }

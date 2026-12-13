@@ -4,6 +4,7 @@
 //! desktop app (gui/) uses the same library.
 
 pub mod audio;
+pub mod cdsector;
 pub mod disc;
 pub mod discgame;
 pub mod game;

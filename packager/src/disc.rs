@@ -18,7 +18,7 @@ pub const FRAMES_PER_SECTOR: u64 = 588;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrackKind {
-    /// The first track: `sector_size` 2048 (user data only) or 2352 (raw); `mode` 1 or 2.
+    /// A data track: `sector_size` 2048 (user data only) or 2352 (raw); `mode` 1 or 2.
     Data { sector_size: u32, mode: u8 },
     Audio,
 }
@@ -34,6 +34,11 @@ pub struct CdTrack {
     pub end: u64,
     /// The CHD frame holding the track's sector `start`.
     pub(crate) first_frame: u64,
+    /// Pregap sectors stored in the image just before `start` (a CHD pregap whose type
+    /// starts with V); other pregaps are silence the image leaves out.
+    pub stored_pregap: u64,
+    /// Postgap sectors after `end`, never stored.
+    pub postgap: u64,
 }
 
 impl CdTrack {
@@ -53,6 +58,19 @@ impl DiscToc {
     /// Track 1, when it holds data; MSU-MD discs are often audio only.
     pub fn data_track(&self) -> Option<&CdTrack> {
         self.tracks.first().filter(|t| t.kind != TrackKind::Audio)
+    }
+
+    /// Every data track, wherever it is on the disc.
+    pub fn data_tracks(&self) -> impl Iterator<Item = &CdTrack> {
+        self.tracks.iter().filter(|t| t.kind != TrackKind::Audio)
+    }
+
+    /// Fails unless only track 1 may hold data, as on Mega Drive and Sega CD discs.
+    pub fn check_data_only_first(&self) -> Result<()> {
+        if let Some(t) = self.tracks.iter().skip(1).find(|t| t.kind != TrackKind::Audio) {
+            bail!("track {} holds data; on this disc only the first track may", t.number);
+        }
+        Ok(())
     }
 
     pub fn audio_tracks(&self) -> impl Iterator<Item = &CdTrack> {
@@ -105,21 +123,14 @@ pub fn read_toc(chd: &mut Chd<BufReader<File>>) -> Result<DiscToc> {
             bail!("CHD track {number} is out of order");
         }
 
-        let (kind, start) = if tracks.is_empty() {
-            let kind = match kind {
-                "MODE1_RAW" => TrackKind::Data { sector_size: 2352, mode: 1 },
-                "MODE1" => TrackKind::Data { sector_size: 2048, mode: 1 },
-                "MODE2_RAW" => TrackKind::Data { sector_size: 2352, mode: 2 },
-                "AUDIO" => TrackKind::Audio,
-                other => bail!("unsupported data track type {other}"),
-            };
-            (kind, 0)
-        } else {
-            if kind != "AUDIO" {
-                bail!("track {number} is {kind}; only the first track may hold data");
-            }
-            (TrackKind::Audio, toc_end + pregap)
+        let kind = match kind {
+            "MODE1_RAW" => TrackKind::Data { sector_size: 2352, mode: 1 },
+            "MODE1" => TrackKind::Data { sector_size: 2048, mode: 1 },
+            "MODE2_RAW" => TrackKind::Data { sector_size: 2352, mode: 2 },
+            "AUDIO" => TrackKind::Audio,
+            other => bail!("track {number} has an unsupported type ({other})"),
         };
+        let start = if tracks.is_empty() { 0 } else { toc_end + pregap };
         // A pregap is only in the image when its type starts with V; then it's skipped.
         if !pgtype.starts_with('V') {
             pregap = 0;
@@ -128,7 +139,15 @@ pub fn read_toc(chd: &mut Chd<BufReader<File>>) -> Result<DiscToc> {
             bail!("track {number} is shorter than its pregap");
         }
         let end = start + frames - pregap;
-        tracks.push(CdTrack { number: number as u8, kind, start, end, first_frame: sectors + pregap });
+        tracks.push(CdTrack {
+            number: number as u8,
+            kind,
+            start,
+            end,
+            first_frame: sectors + pregap,
+            stored_pregap: pregap,
+            postgap,
+        });
         toc_end = end + postgap;
         sectors += frames.div_ceil(CHD_TRACK_PADDING) * CHD_TRACK_PADDING;
     }
@@ -175,6 +194,25 @@ impl<'a> FrameReader<'a> {
         let at = (pos % hunk_size) as usize;
         Ok(&self.hunk[at..at + 2352])
     }
+}
+
+/// Calls `out` with each raw (2352-byte) sector from `from` to the track's end; `from`
+/// may reach back into the track's stored pregap.
+pub fn read_raw_sectors(
+    chd: &mut Chd<BufReader<File>>,
+    track: &CdTrack,
+    from: u64,
+    mut out: impl FnMut(u64, &[u8]) -> Result<()>,
+) -> Result<()> {
+    if from + track.stored_pregap < track.start {
+        bail!("track {} has no stored sectors before {}", track.number, track.start - track.stored_pregap);
+    }
+    let mut reader = FrameReader::new(chd);
+    for lba in from..track.end {
+        let frame = track.first_frame + lba - track.start;
+        out(lba, reader.sector(frame)?)?;
+    }
+    Ok(())
 }
 
 /// Calls `out` with each sector of the data track, `sector_size` bytes each.
