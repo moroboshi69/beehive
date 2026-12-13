@@ -258,6 +258,7 @@ function renderOutput() {
   $("dest-path").title = state.dest || "";
   $("pick-dest").disabled = state.busy;
   $("change-source").disabled = state.busy;
+  $("change-source-file").disabled = state.busy;
 }
 
 function renderFooter() {
@@ -418,6 +419,7 @@ async function startPack() {
 $("pick-folder").addEventListener("click", pickFolder);
 $("pick-msu").addEventListener("click", pickMsu);
 $("change-source").addEventListener("click", pickFolder);
+$("change-source-file").addEventListener("click", pickMsu);
 $("pick-dest").addEventListener("click", pickDest);
 $("check-hive").addEventListener("click", () => checkHive());
 $("pack").addEventListener("click", startPack);
