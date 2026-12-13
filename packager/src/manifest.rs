@@ -9,7 +9,7 @@ pub const FORMAT_VERSION: u32 = 1;
 /// Name of the manifest entry. It must be the first entry in the zip.
 pub const MANIFEST_PATH: &str = "manifest.json";
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Manifest {
     pub format: String,
     pub version: u32,
@@ -52,7 +52,7 @@ impl System {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DiscEntry {
     /// The data track, when the disc starts with one. MSU-MD discs are often
     /// audio only, and then track 1 is audio and there is no data entry.
@@ -66,7 +66,7 @@ pub struct DiscEntry {
 
 /// The data track's sectors, back to back. On a PC Engine CD, every data track's sectors
 /// (with each one's stored pregap) in disc order.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DiscData {
     pub path: String,
     /// How the entry stores the sectors; absent means raw (§9 packs).
@@ -87,7 +87,7 @@ pub struct DiscData {
 /// Most exception sectors a pack may have (the core keeps them all in memory).
 pub const MAX_EXCEPTIONS: usize = 4096;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Exceptions {
     /// Entry holding each listed sector's 2352 raw bytes, in order.
     pub path: String,
@@ -103,7 +103,7 @@ pub enum TocTrackType {
     Audio,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TocEntry {
     pub number: u8,
     #[serde(rename = "type")]
@@ -130,7 +130,7 @@ impl TocEntry {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RomEntry {
     pub path: String,
     pub sha1: String,
@@ -152,7 +152,7 @@ impl DataCodec {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DataEntry {
     pub path: String,
     pub codec: DataCodec,
@@ -184,7 +184,7 @@ impl AudioCodec {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TrackEntry {
     /// MSU-1 track number (0–65535).
     pub number: u16,

@@ -20,6 +20,7 @@ use crate::msu::{audio_sha1, PcmTrack};
 use crate::pack::{check, PackOptions, PackReport, Progress, TrackDir, VerifyFailed};
 use crate::seekable;
 use anyhow::{bail, Context, Result};
+use disc::IMAGE_EXTENSIONS;
 use rayon::prelude::*;
 use sha1::{Digest, Sha1};
 use std::fs::File;
@@ -40,59 +41,56 @@ pub struct DiscGame {
     /// The game's name: its files' name without extension.
     pub base_name: String,
     pub rom: Option<PathBuf>,
-    pub chd: PathBuf,
+    /// The CD image: a `.chd`, a `.cue` (with the files it names) or an `.iso`.
+    pub image: PathBuf,
     pub toc: disc::DiscToc,
 }
 
 impl DiscGame {
-    /// Opens the MSU-MD game whose ROM (`.md`/`.gen`) or CD image (`.chd`) is `path`.
+    /// Opens the MSU-MD game whose ROM (`.md`/`.gen`) or CD image (`.chd` or `.cue`) is
+    /// `path`.
     pub fn open_md(path: &Path) -> Result<DiscGame> {
         let ext = extension(path);
         let stem = stem(path);
         let dir = crate::msu::folder_of(path);
-        let (rom, chd) = if ext == "chd" {
+        let (rom, image) = if ext == "chd" || ext == "cue" {
             let rom = ROM_EXTENSIONS
                 .iter()
                 .find_map(|e| sibling(dir, &stem, e))
                 .with_context(|| format!("no ROM named \"{stem}.md\" next to {}", path.display()))?;
             (rom, path.to_path_buf())
         } else if ROM_EXTENSIONS.contains(&ext.as_str()) {
-            let chd = sibling(dir, &stem, "chd")
-                .with_context(|| format!("no CD image named \"{stem}.chd\" next to {}", path.display()))?;
-            (path.to_path_buf(), chd)
+            let image = md_image(dir, &stem).with_context(|| {
+                format!("no CD image named \"{stem}.chd\" or \"{stem}.cue\" next to {}", path.display())
+            })?;
+            (path.to_path_buf(), image)
         } else {
-            bail!("{} isn't a Mega Drive ROM (.md) or CD image (.chd)", path.display());
+            bail!("{} isn't a Mega Drive ROM (.md) or CD image (.chd or .cue)", path.display());
         };
-        let toc = read_toc(&chd)?;
-        toc.check_data_only_first().with_context(|| format!("{} isn't an MSU-MD disc", chd.display()))?;
+        let toc = disc::read_image(&image)?;
+        toc.check_data_only_first().with_context(|| format!("{} isn't an MSU-MD disc", image.display()))?;
         if toc.audio_tracks().next().is_none() {
-            bail!("{} has no audio tracks", chd.display());
+            bail!("{} has no audio tracks", image.display());
         }
-        Ok(DiscGame { system: System::Megadrive, base_name: stem, rom: Some(rom), chd, toc })
+        Ok(DiscGame { system: System::Megadrive, base_name: stem, rom: Some(rom), image, toc })
     }
 
-    /// Opens the Sega CD game whose CD image is `path`: a `.chd` whose first track is a
-    /// Sega CD data track.
+    /// Opens the Sega CD game whose CD image (`.chd`, `.cue` or `.iso`) is `path`: its
+    /// first track is a Sega CD data track.
     pub fn open_segacd(path: &Path) -> Result<DiscGame> {
-        if extension(path) != "chd" {
-            bail!("{} isn't a CD image (.chd)", path.display());
-        }
-        let toc = read_toc(path)?;
-        if !is_segacd_disc(path, &toc)? {
+        let toc = read_image(path)?;
+        if !is_segacd_disc(&toc)? {
             bail!("{} isn't a Sega CD disc (its first track isn't a Sega CD data track)", path.display());
         }
         toc.check_data_only_first().with_context(|| format!("reading {}", path.display()))?;
-        Ok(DiscGame { system: System::Megacd, base_name: stem(path), rom: None, chd: path.to_path_buf(), toc })
+        Ok(DiscGame { system: System::Megacd, base_name: stem(path), rom: None, image: path.to_path_buf(), toc })
     }
 
-    /// Opens the PC Engine CD game whose CD image is `path`: a `.chd` whose first data
-    /// track starts with the PC Engine CD-ROM boot sector.
+    /// Opens the PC Engine CD game whose CD image (`.chd`, `.cue` or `.iso`) is `path`:
+    /// its first data track starts with the PC Engine CD-ROM boot sector.
     pub fn open_pcecd(path: &Path) -> Result<DiscGame> {
-        if extension(path) != "chd" {
-            bail!("{} isn't a CD image (.chd)", path.display());
-        }
-        let toc = read_toc(path)?;
-        if !is_pcecd_disc(path, &toc)? {
+        let toc = read_image(path)?;
+        if !is_pcecd_disc(&toc)? {
             bail!("{} isn't a PC Engine CD disc (no PC Engine CD-ROM boot sector)", path.display());
         }
         // Beetle PCE Fast lays out a disc's sectors exactly as this packer does, except
@@ -100,7 +98,11 @@ impl DiscGame {
         for t in &toc.tracks {
             if let TrackKind::Data { mode, .. } = t.kind {
                 if mode != 1 {
-                    bail!("{}: track {} is a Mode 2 data track, which PC Engine CDs don't have", path.display(), t.number);
+                    bail!(
+                        "{}: track {} is a Mode 2 data track, which PC Engine CDs don't have",
+                        path.display(),
+                        t.number
+                    );
                 }
             }
             if t.postgap != 0 {
@@ -110,7 +112,7 @@ impl DiscGame {
         if toc.tracks.first().is_some_and(|t| t.stored_pregap != 0) {
             bail!("{}: track 1 has a stored pregap, which isn't supported yet", path.display());
         }
-        Ok(DiscGame { system: System::Pcecd, base_name: stem(path), rom: None, chd: path.to_path_buf(), toc })
+        Ok(DiscGame { system: System::Pcecd, base_name: stem(path), rom: None, image: path.to_path_buf(), toc })
     }
 
     pub fn system(&self) -> System {
@@ -127,9 +129,9 @@ impl DiscGame {
         self.toc.data_tracks().map(|t| t.sectors() * 2048).sum()
     }
 
-    /// Bytes on disk: ROM (if any) plus CD image.
+    /// Bytes on disk: ROM (if any) plus CD image (with every file a CUE sheet names).
     pub fn source_bytes(&self) -> u64 {
-        self.rom.iter().chain([&self.chd]).filter_map(|p| std::fs::metadata(p).ok()).map(|m| m.len()).sum()
+        self.rom.iter().filter_map(|p| std::fs::metadata(p).ok()).map(|m| m.len()).sum::<u64>() + self.toc.bytes()
     }
 }
 
@@ -141,18 +143,28 @@ fn stem(path: &Path) -> String {
     path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
-fn read_toc(chd: &Path) -> Result<disc::DiscToc> {
-    let mut file = disc::open_chd(chd)?;
-    disc::read_toc(&mut file).with_context(|| format!("reading {}", chd.display()))
+fn read_image(path: &Path) -> Result<disc::DiscToc> {
+    if !IMAGE_EXTENSIONS.contains(&extension(path).as_str()) {
+        bail!("{} isn't a CD image (.chd, .cue or .iso)", path.display());
+    }
+    disc::read_image(path)
+}
+
+/// An MSU-MD game's CD image beside its ROM: `stem.chd`, else `stem.cue`.
+fn md_image(dir: &Path, stem: &str) -> Option<PathBuf> {
+    sibling(dir, stem, "chd").or_else(|| sibling(dir, stem, "cue"))
 }
 
 /// Does the disc's first track hold a Sega CD boot header ("SEGADISCSYSTEM")?
-fn is_segacd_disc(chd: &Path, toc: &disc::DiscToc) -> Result<bool> {
-    let Some(track) = toc.data_track() else { return Ok(false) };
-    let TrackKind::Data { sector_size, .. } = track.kind else { return Ok(false) };
-    let mut file = disc::open_chd(chd)?;
-    let mut reader = disc::FrameReader::new(&mut file);
-    let sector = reader.sector(track.first_frame)?;
+fn is_segacd_disc(toc: &disc::DiscToc) -> Result<bool> {
+    let Some(track) = toc.data_track() else {
+        return Ok(false);
+    };
+    let TrackKind::Data { sector_size, .. } = track.kind else {
+        return Ok(false);
+    };
+    let mut reader = disc::DiscReader::open(toc)?;
+    let sector = reader.sector(track, track.start)?;
     let user = if sector_size == 2048 { &sector[..16] } else { &sector[16..32] };
     Ok(user.starts_with(b"SEGADISCSYSTEM"))
 }
@@ -162,15 +174,18 @@ fn is_segacd_disc(chd: &Path, toc: &disc::DiscToc) -> Result<bool> {
 const PCECD_MAGIC: &[u8] = b"PC Engine CD-ROM SYSTEM";
 
 /// Does the disc's first data track hold a PC Engine CD-ROM boot sector?
-fn is_pcecd_disc(chd: &Path, toc: &disc::DiscToc) -> Result<bool> {
-    let Some(track) = toc.data_tracks().next() else { return Ok(false) };
-    let TrackKind::Data { sector_size, mode: 1 } = track.kind else { return Ok(false) };
+fn is_pcecd_disc(toc: &disc::DiscToc) -> Result<bool> {
+    let Some(track) = toc.data_tracks().next() else {
+        return Ok(false);
+    };
+    let TrackKind::Data { sector_size, mode: 1 } = track.kind else {
+        return Ok(false);
+    };
     if track.sectors() < 2 {
         return Ok(false);
     }
-    let mut file = disc::open_chd(chd)?;
-    let mut reader = disc::FrameReader::new(&mut file);
-    let sector = reader.sector(track.first_frame + 1)?;
+    let mut reader = disc::DiscReader::open(toc)?;
+    let sector = reader.sector(track, track.start + 1)?;
     let user = if sector_size == 2048 { &sector[..2048] } else { &sector[16..16 + 2048] };
     Ok(user[32..].starts_with(PCECD_MAGIC))
 }
@@ -184,15 +199,16 @@ pub(crate) fn sibling(dir: &Path, stem: &str, ext: &str) -> Option<PathBuf> {
     })
 }
 
-/// Does `path` look like an MSU-MD game's ROM (an `.md`/`.gen` with a `.chd` beside it)?
+/// Does `path` look like an MSU-MD game's ROM (an `.md`/`.gen` with a `.chd` or `.cue`
+/// beside it)?
 pub fn is_md_rom(path: &Path) -> bool {
-    ROM_EXTENSIONS.contains(&extension(path).as_str())
-        && sibling(crate::msu::folder_of(path), &stem(path), "chd").is_some()
+    ROM_EXTENSIONS.contains(&extension(path).as_str()) && md_image(crate::msu::folder_of(path), &stem(path)).is_some()
 }
 
-/// Is `path` a `.chd` with no Mega Drive ROM of the same name beside it (so not MSU-MD)?
-pub fn is_lone_chd(path: &Path) -> bool {
-    extension(path) == "chd"
+/// Is `path` a CD image (`.chd`, `.cue` or `.iso`) with no Mega Drive ROM of the same
+/// name beside it (so not MSU-MD; an `.iso` never is)?
+pub fn is_lone_disc(path: &Path) -> bool {
+    IMAGE_EXTENSIONS.contains(&extension(path).as_str())
         && !ROM_EXTENSIONS.iter().any(|e| sibling(crate::msu::folder_of(path), &stem(path), e).is_some())
 }
 
@@ -230,9 +246,9 @@ fn write_data_track(game: &DiscGame, track: &disc::CdTrack, file: &Path, trim: b
     let trim = trim && sector_size == 2352 && mode == 1;
     let mut hash = Sha1::new();
     let mut out = BufWriter::new(File::create(file)?);
-    let mut chd = disc::open_chd(&game.chd)?;
+    let mut reader = disc::DiscReader::open(&game.toc)?;
     let mut not_mode1 = false;
-    disc::read_data_track(&mut chd, track, |sector| {
+    disc::read_data_track(&mut reader, track, |sector| {
         let bytes = if trim {
             if sector[..12] != SYNC || sector[15] != 1 {
                 not_mode1 = true;
@@ -275,7 +291,7 @@ fn generated_gap_sector(toc: &disc::DiscToc, i: usize, lba: u64) -> [u8; cdsecto
 /// when the core would generate the same sectors itself (always so far for data tracks,
 /// and for silent audio pregaps), else all of them.
 fn pcecd_pregaps(game: &DiscGame) -> Result<Vec<u64>> {
-    let mut chd = disc::open_chd(&game.chd)?;
+    let mut reader = disc::DiscReader::open(&game.toc)?;
     let mut keep = Vec::with_capacity(game.toc.tracks.len());
     for (i, t) in game.toc.tracks.iter().enumerate() {
         if t.stored_pregap == 0 {
@@ -283,18 +299,16 @@ fn pcecd_pregaps(game: &DiscGame) -> Result<Vec<u64>> {
             continue;
         }
         let mut same = true;
-        let mut reader = disc::FrameReader::new(&mut chd);
         for lba in t.start - t.stored_pregap..t.start {
-            let raw = reader.sector(t.first_frame + lba - t.start)?;
-            let stored: Vec<u8>;
-            let raw: &[u8] = match t.kind {
-                TrackKind::Data { sector_size: 2048, .. } => {
-                    stored = cdsector::mode1(lba, &raw[..2048]).to_vec();
-                    &stored
-                }
-                _ => raw,
+            let stored = reader.sector(t, lba)?;
+            let generated = generated_gap_sector(&game.toc, i, lba);
+            // A 2048-byte track (an ISO's) holds only user data, so only that can be
+            // compared: the generated sector's, zero whether it's silence or empty Mode 1.
+            let matches = match t.kind {
+                TrackKind::Data { sector_size: 2048, .. } => stored.iter().all(|&b| b == 0),
+                _ => stored == generated,
             };
-            if raw != generated_gap_sector(&game.toc, i, lba) {
+            if !matches {
                 same = false;
                 break;
             }
@@ -321,14 +335,16 @@ struct PceData {
 fn write_pcecd_data(game: &DiscGame, pregaps: &[u64], file: &Path, trim: bool) -> Result<PceData> {
     let mut hash = Sha1::new();
     let mut out = BufWriter::new(File::create(file)?);
-    let mut chd = disc::open_chd(&game.chd)?;
+    let mut reader = disc::DiscReader::open(&game.toc)?;
     let mut sectors = 0u64;
     let mut exceptions = Vec::new();
     let mut exception_bytes = Vec::new();
     for (t, &pregap) in game.toc.tracks.iter().zip(pregaps) {
-        let TrackKind::Data { sector_size, .. } = t.kind else { continue };
+        let TrackKind::Data { sector_size, .. } = t.kind else {
+            continue;
+        };
         let mut inexact = false;
-        let result = disc::read_raw_sectors(&mut chd, t, t.start - pregap, |lba, sector| {
+        let result = disc::read_raw_sectors(&mut reader, t, t.start - pregap, |lba, sector| {
             let built;
             let raw: &[u8] = if sector_size == 2048 {
                 built = cdsector::mode1(lba, &sector[..2048]);
@@ -370,16 +386,6 @@ fn write_pcecd_data(game: &DiscGame, pregaps: &[u64], file: &Path, trim: bool) -
     })
 }
 
-/// An audio track's samples from `from` (which may be in its stored pregap) to its end.
-fn read_audio_from(chd: &mut chd::Chd<BufReader<File>>, track: &disc::CdTrack, from: u64) -> Result<Vec<i16>> {
-    let mut samples = Vec::with_capacity(((track.end - from) * FRAMES_PER_SECTOR * 2) as usize);
-    disc::read_raw_sectors(chd, track, from, |_, sector| {
-        samples.extend(sector.chunks_exact(2).map(|b| i16::from_be_bytes([b[0], b[1]])));
-        Ok(())
-    })?;
-    Ok(samples)
-}
-
 fn pack_inner(
     game: &DiscGame,
     output: &Path,
@@ -407,7 +413,7 @@ fn pack_inner(
             0
         }
     };
-    let shown = game.rom.as_ref().unwrap_or(&game.chd);
+    let shown = game.rom.as_ref().unwrap_or(&game.image);
     progress(Progress::Found {
         rom: shown.file_name().unwrap().to_string_lossy().into_owned(),
         tracks: audio_tracks.len(),
@@ -474,9 +480,9 @@ fn pack_inner(
         .par_iter()
         .map(|t| -> Result<Encoded> {
             check(cancel)?;
-            let mut chd = disc::open_chd(&game.chd)?;
+            let mut reader = disc::DiscReader::open(&game.toc)?;
             let pregap = pregap_of(t);
-            let samples = read_audio_from(&mut chd, t, t.start - pregap)?;
+            let samples = disc::read_audio_from(&mut reader, t, t.start - pregap)?;
             let number = u16::from(t.number);
             let track = PcmTrack { loop_start: 0, samples, stray_bytes: 0 };
             let sha = audio_sha1(track.samples.iter().copied());

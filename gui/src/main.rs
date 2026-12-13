@@ -59,7 +59,7 @@ struct GameInfo {
     name: String,
     /// The folder the game's files are in.
     folder: String,
-    /// The file that stands for the game (its ROM, or a disc game's .chd).
+    /// The file that stands for the game (its ROM, or a disc game's CD image).
     path: String,
     rom_name: String,
     tracks: usize,
@@ -119,7 +119,7 @@ fn folder_of(p: &Path) -> String {
 
 fn describe_disc(id: usize, g: &DiscGame) -> GameInfo {
     let audio_seconds = g.audio_seconds();
-    let main = g.rom.as_deref().unwrap_or(&g.chd);
+    let main = g.rom.as_deref().unwrap_or(&g.image);
     let (system, fixed, data_bytes) = match (&g.rom, g.system()) {
         (Some(rom), _) => ("megadrive", size(rom) as f64, None),
         (None, System::Pcecd) => ("pcecd", g.data_bytes() as f64 * DISC_DATA_RATIO, Some(g.data_bytes())),
@@ -180,7 +180,8 @@ fn same_game(a: &Game, b: &Game) -> bool {
     canon(a) == canon(b)
 }
 
-/// Adds the games in a folder, or the one game an `.msu`, `.md` or `.chd` file belongs to,
+/// Adds the games in a folder, or the one game an `.msu`, `.md`, `.chd`, `.cue` or `.iso`
+/// file belongs to,
 /// to the queue. Games already in it are counted, not added again.
 #[tauri::command]
 fn add_source(state: State<'_, AppState>, path: String, recursive: bool) -> Result<AddResult, String> {
@@ -191,9 +192,9 @@ fn add_to_queue(queue: &mut Queue, path: &Path, recursive: bool) -> Result<AddRe
     let path = path.to_path_buf();
     let (root, found) = if path.is_file() {
         let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
-        if !matches!(ext.as_str(), "msu" | "md" | "gen" | "chd") {
+        if !matches!(ext.as_str(), "msu" | "md" | "gen" | "chd" | "cue" | "iso") {
             return Err(format!(
-                "{} isn't a folder, an .msu file, an MSU-MD game's .md or .chd, or a Sega CD or PC Engine CD .chd.",
+                "{} isn't a folder, an .msu file, an MSU-MD game's .md, .chd or .cue, or a Sega CD or PC Engine CD disc image (.chd, .cue or .iso).",
                 path.file_name().unwrap_or_default().to_string_lossy()
             ));
         }
@@ -274,9 +275,21 @@ struct GameProgress {
 enum GameOutcome {
     /// `preset` is the quality the game was packed at (Lossless becomes High for games
     /// that can't have FLAC).
-    Done { id: usize, output: String, original_bytes: u64, packed_bytes: u64, preset: Preset, seconds: f64 },
-    Failed { id: usize, message: String },
-    Cancelled { id: usize },
+    Done {
+        id: usize,
+        output: String,
+        original_bytes: u64,
+        packed_bytes: u64,
+        preset: Preset,
+        seconds: f64,
+    },
+    Failed {
+        id: usize,
+        message: String,
+    },
+    Cancelled {
+        id: usize,
+    },
 }
 
 /// Packs one game into `output` (from `plan_output`), replacing a file that is there,
@@ -508,6 +521,38 @@ mod tests {
         let back = add_to_queue(&mut queue, &dir.join("Fake Sega CD.chd"), false).unwrap();
         assert_eq!(back.games.len(), 1);
         assert!(back.games[0].id > first.games.iter().map(|g| g.id).max().unwrap(), "ids are never reused");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A CUE sheet or a lone ISO can be added like a `.chd`.
+    #[test]
+    fn cue_sheets_and_isos_are_added() {
+        let dir = temp("cue");
+        let toc = beehive::disc::read_image(&fixture("test-segacd.chd")).unwrap();
+        let mut reader = beehive::disc::DiscReader::open(&toc).unwrap();
+        let data = &toc.tracks[0];
+        let bytes: Vec<u8> =
+            (data.start..data.end).flat_map(|lba| reader.sector(data, lba).unwrap().to_vec()).collect();
+        std::fs::create_dir_all(dir.join("iso")).unwrap();
+        std::fs::write(dir.join("iso/Data Only.iso"), &bytes).unwrap();
+        std::fs::create_dir_all(dir.join("cue")).unwrap();
+        std::fs::write(dir.join("cue/Game.bin"), &bytes).unwrap();
+        std::fs::write(
+            dir.join("cue/Game.cue"),
+            "FILE \"Game.bin\" BINARY\n  TRACK 01 MODE1/2352\n    INDEX 01 00:00:00\n",
+        )
+        .unwrap();
+
+        let mut queue = Queue::default();
+        for file in ["iso/Data Only.iso", "cue/Game.cue"] {
+            let added = add_to_queue(&mut queue, &dir.join(file), false).unwrap();
+            assert_eq!(added.games.len(), 1, "{file}");
+            assert_eq!(added.games[0].system, "megacd");
+            assert_eq!(added.games[0].data_bytes, Some(300 * 2048));
+        }
+        // The .bin beside the .cue isn't a game of its own.
+        let Err(err) = add_to_queue(&mut queue, &dir.join("cue/Game.bin"), false) else { panic!("a .bin was added") };
+        assert!(err.contains("isn't a folder"), "{err}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

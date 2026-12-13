@@ -136,9 +136,9 @@ async function pickFolder() {
 
 async function pickFile() {
   const paths = await T.dialog.open({
-    title: "Add games: their .msu, .md or .chd files",
+    title: "Add games: their .msu, .md, .chd, .cue or .iso files",
     multiple: true,
-    filters: [{ name: "MSU-1, MSU-MD, Sega CD or PC Engine CD game", extensions: ["msu", "md", "gen", "chd"] }],
+    filters: [{ name: "MSU-1, MSU-MD, Sega CD or PC Engine CD game", extensions: ["msu", "md", "gen", "chd", "cue", "iso"] }],
   });
   if (paths) addPaths([].concat(paths));
 }

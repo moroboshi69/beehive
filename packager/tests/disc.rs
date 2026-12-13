@@ -1,6 +1,6 @@
 //! Reading the fake MSU-MD disc in tests/fixtures (made by make_test_disc.py).
 
-use beehive::disc::{open_chd, read_audio_track, read_data_track, read_toc, TrackKind};
+use beehive::disc::{read_audio_track, read_data_track, read_image, DiscReader, TrackKind};
 use sha1::{Digest, Sha1};
 use std::path::Path;
 
@@ -10,8 +10,7 @@ fn fixture() -> &'static Path {
 
 #[test]
 fn toc_matches_genesis_plus_gx() {
-    let mut chd = open_chd(fixture()).unwrap();
-    let toc = read_toc(&mut chd).unwrap();
+    let toc = read_image(fixture()).unwrap();
     let got: Vec<(u8, u64, u64)> = toc.tracks.iter().map(|t| (t.number, t.start, t.end)).collect();
     // Track 2 follows a 150-sector silent pause; track 3's 38-sector stored pregap is
     // skipped, so it starts 38 sectors after track 2 and holds its 45 sectors of tone.
@@ -22,8 +21,8 @@ fn toc_matches_genesis_plus_gx() {
 
 #[test]
 fn reads_the_tracks_exactly() {
-    let mut chd = open_chd(fixture()).unwrap();
-    let toc = read_toc(&mut chd).unwrap();
+    let toc = read_image(fixture()).unwrap();
+    let mut chd = DiscReader::open(&toc).unwrap();
 
     let mut data = Sha1::new();
     read_data_track(&mut chd, toc.data_track().unwrap(), |s| {

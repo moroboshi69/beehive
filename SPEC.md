@@ -267,6 +267,14 @@ Beehive writes Sega CD data tracks as `zstd-seekable`, in frames of 256 KiB, and
 data tracks `raw`. The reader boots the disc as a Sega CD (the console's BIOS starts it),
 just as it would boot the `.chd`; `.m3u` lists of packs work for multi-disc games.
 
+### Source images
+
+A packer may read a disc from a CHD, a CUE sheet (with BINARY or WAVE files) or a lone
+ISO (one Mode 1 data track of 2048- or 2352-byte sectors). It lays the disc out as in the
+CHD that chdman would make from that image: a CUE track's `INDEX 00`…`INDEX 01` sectors
+are its stored pregap (`PGTYPE` V), a `PREGAP` is an unstored pregap, a `POSTGAP` a
+postgap. The pack doesn't record which kind of image it came from.
+
 ## 11. Disc packs: PC Engine CD
 
 A PC Engine CD (CD-ROM², Super CD-ROM², Arcade CD-ROM²) game is a CD image alone, usually
@@ -319,7 +327,8 @@ them: silence before an audio track; before a data track, silence for its first 
 if the previous track is audio, then empty Mode 1 sectors (zero user data with their LBA's
 header, EDC and ECC). On the discs seen so far the stored data-track pregaps (225 sectors)
 are exactly that, so packers leave them out; stored audio pregaps are kept only if they
-aren't pure silence.
+aren't pure silence. A data track stored as 2048-byte sectors (an ISO's) holds only user
+data, so its pregap counts as generated when all of it is zero.
 
 Beehive writes `disc.data` as `zstd-seekable` in frames of 256 KiB. Disc packs carry Vorbis
 audio only (Beetle PCE Fast has Tremor, no FLAC decoder). The reader boots the pack like the

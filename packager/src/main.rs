@@ -15,10 +15,10 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Pack a game into a .hive file: MSU-1 (ROM + .msu + -N.pcm), MSU-MD (.md + .chd),
-    /// or a Sega CD or PC Engine CD disc (.chd)
+    /// Pack a game into a .hive file: MSU-1 (ROM + .msu + -N.pcm), MSU-MD (.md + CD image),
+    /// or a Sega CD or PC Engine CD disc (CD image: .chd, .cue or .iso)
     Pack {
-        /// A game's .msu, .md or .chd file, or a folder holding one game
+        /// A game's .msu, .md, .chd, .cue or .iso file, or a folder holding one game
         input: PathBuf,
         /// Output file (default: <name>.hive next to the game's folder)
         #[arg(short, long)]

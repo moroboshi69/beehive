@@ -1,13 +1,16 @@
-//! Reading CD images (CHD) for disc packs: the table of contents and the tracks' contents.
+//! Reading CD images for disc packs: the table of contents and the tracks' contents.
 //!
-//! The table of contents is worked out exactly as Genesis Plus GX does when it opens a
-//! CHD (core/cd_hw/cdd.c, `cdd_load`), so a disc pack presents the same disc to the game.
+//! Three kinds of image are read: a CHD; a CUE sheet with its BINARY (or MOTOROLA) and
+//! WAVE files; and a lone ISO (one data track). Each is laid out as the CHD that chdman
+//! would make from it, and that layout is worked out exactly as Genesis Plus GX does when
+//! it opens a CHD (core/cd_hw/cdd.c, `cdd_load`), so a disc pack presents the same disc to
+//! the game whatever image it was made from.
 
 use anyhow::{anyhow, bail, Context, Result};
 use chd::Chd;
 use std::fs::File;
-use std::io::BufReader;
-use std::path::Path;
+use std::io::{BufReader, Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
 
 /// One CD frame in a CHD: 2352 bytes of sector data, then 96 bytes of subcode.
 const CHD_FRAME: u64 = 2448;
@@ -19,9 +22,45 @@ pub const FRAMES_PER_SECTOR: u64 = 588;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrackKind {
     /// A data track: `sector_size` 2048 (user data only) or 2352 (raw); `mode` 1 or 2.
-    Data { sector_size: u32, mode: u8 },
+    Data {
+        sector_size: u32,
+        mode: u8,
+    },
     Audio,
 }
+
+/// Where a track's sectors are in the image.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Source {
+    /// The CHD frame holding sector `start`.
+    Chd { first_frame: u64 },
+    /// In file `file` of the image: sector `start` at byte `offset`, `stride` bytes per
+    /// sector (the track's sector size); audio big-endian when `swap` (MOTOROLA).
+    File { file: usize, offset: u64, stride: u64, swap: bool },
+}
+
+/// What kind of file a CD image is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImageFormat {
+    Chd,
+    Cue,
+    Iso,
+}
+
+impl ImageFormat {
+    /// The image kind of a file name's extension (`chd`, `cue` or `iso`, any case).
+    pub fn of(path: &Path) -> Option<ImageFormat> {
+        match path.extension()?.to_string_lossy().to_ascii_lowercase().as_str() {
+            "chd" => Some(ImageFormat::Chd),
+            "cue" => Some(ImageFormat::Cue),
+            "iso" => Some(ImageFormat::Iso),
+            _ => None,
+        }
+    }
+}
+
+/// File extensions of the CD images Beehive reads.
+pub const IMAGE_EXTENSIONS: [&str; 3] = ["chd", "cue", "iso"];
 
 #[derive(Debug, Clone)]
 pub struct CdTrack {
@@ -32,8 +71,8 @@ pub struct CdTrack {
     pub start: u64,
     /// One past the last sector.
     pub end: u64,
-    /// The CHD frame holding the track's sector `start`.
-    pub(crate) first_frame: u64,
+    /// Where the track's sector `start` is stored.
+    pub(crate) source: Source,
     /// Pregap sectors stored in the image just before `start` (a CHD pregap whose type
     /// starts with V); other pregaps are silence the image leaves out.
     pub stored_pregap: u64,
@@ -52,9 +91,23 @@ pub struct DiscToc {
     pub tracks: Vec<CdTrack>,
     /// Lead-out LBA.
     pub end: u64,
+    pub format: ImageFormat,
+    /// The image: the `.chd`, `.cue` or `.iso`.
+    pub path: PathBuf,
+    /// The files a CUE sheet names, in order (for an ISO, the ISO; for a CHD, none).
+    pub files: Vec<PathBuf>,
 }
 
 impl DiscToc {
+    /// Bytes on disk of the image and every file it uses.
+    pub fn bytes(&self) -> u64 {
+        std::iter::once(&self.path)
+            .chain(self.files.iter().filter(|f| **f != self.path))
+            .filter_map(|p| std::fs::metadata(p).ok())
+            .map(|m| m.len())
+            .sum()
+    }
+
     /// Track 1, when it holds data; MSU-MD discs are often audio only.
     pub fn data_track(&self) -> Option<&CdTrack> {
         self.tracks.first().filter(|t| t.kind != TrackKind::Audio)
@@ -83,6 +136,20 @@ pub fn open_chd(path: &Path) -> Result<Chd<BufReader<File>>> {
     Chd::open(BufReader::new(file), None).map_err(|e| anyhow!("{} isn't a readable CHD file: {e}", path.display()))
 }
 
+/// Reads the table of contents of a CD image: a `.chd`, a `.cue` or an `.iso`.
+pub fn read_image(path: &Path) -> Result<DiscToc> {
+    let toc = match ImageFormat::of(path) {
+        Some(ImageFormat::Chd) => open_chd(path).and_then(|mut chd| read_toc(&mut chd)).map(|mut toc| {
+            toc.path = path.to_path_buf();
+            toc
+        }),
+        Some(ImageFormat::Cue) => read_cue(path),
+        Some(ImageFormat::Iso) => read_iso(path),
+        None => bail!("{} isn't a CD image (.chd, .cue or .iso)", path.display()),
+    };
+    toc.with_context(|| format!("reading {}", path.display()))
+}
+
 /// Reads the table of contents of a CD image CHD.
 pub fn read_toc(chd: &mut Chd<BufReader<File>>) -> Result<DiscToc> {
     let hunk = chd.header().hunk_size() as u64;
@@ -93,11 +160,8 @@ pub fn read_toc(chd: &mut Chd<BufReader<File>>) -> Result<DiscToc> {
         chd.metadata_refs().try_into().map_err(|e| anyhow!("can't read the CHD's track list: {e}"))?;
     let cht2 = make_tag(b"CHT2");
     let chtr = make_tag(b"CHTR");
-    let mut lines: Vec<(u32, String)> = metadata
-        .iter()
-        .filter(|m| m.metatag == cht2)
-        .map(|m| (m.index, text(&m.value)))
-        .collect();
+    let mut lines: Vec<(u32, String)> =
+        metadata.iter().filter(|m| m.metatag == cht2).map(|m| (m.index, text(&m.value))).collect();
     if lines.is_empty() {
         lines = metadata.iter().filter(|m| m.metatag == chtr).map(|m| (m.index, text(&m.value))).collect();
     }
@@ -113,9 +177,11 @@ pub fn read_toc(chd: &mut Chd<BufReader<File>>) -> Result<DiscToc> {
         let field = |name: &str| -> Option<&str> {
             line.split_whitespace().find_map(|kv| kv.strip_prefix(name).and_then(|v| v.strip_prefix(':')))
         };
-        let number: u64 = field("TRACK").and_then(|v| v.parse().ok()).ok_or_else(|| anyhow!("bad track entry {line:?}"))?;
+        let number: u64 =
+            field("TRACK").and_then(|v| v.parse().ok()).ok_or_else(|| anyhow!("bad track entry {line:?}"))?;
         let kind = field("TYPE").unwrap_or("");
-        let frames: u64 = field("FRAMES").and_then(|v| v.parse().ok()).ok_or_else(|| anyhow!("bad track entry {line:?}"))?;
+        let frames: u64 =
+            field("FRAMES").and_then(|v| v.parse().ok()).ok_or_else(|| anyhow!("bad track entry {line:?}"))?;
         let mut pregap: u64 = field("PREGAP").and_then(|v| v.parse().ok()).unwrap_or(0);
         let pgtype = field("PGTYPE").unwrap_or("");
         let postgap: u64 = field("POSTGAP").and_then(|v| v.parse().ok()).unwrap_or(0);
@@ -144,7 +210,7 @@ pub fn read_toc(chd: &mut Chd<BufReader<File>>) -> Result<DiscToc> {
             kind,
             start,
             end,
-            first_frame: sectors + pregap,
+            source: Source::Chd { first_frame: sectors + pregap },
             stored_pregap: pregap,
             postgap,
         });
@@ -154,7 +220,7 @@ pub fn read_toc(chd: &mut Chd<BufReader<File>>) -> Result<DiscToc> {
     if toc_end > 99 * 60 * 75 {
         bail!("the disc is longer than 99 minutes");
     }
-    Ok(DiscToc { tracks, end: toc_end })
+    Ok(DiscToc { tracks, end: toc_end, format: ImageFormat::Chd, path: PathBuf::new(), files: Vec::new() })
 }
 
 fn make_tag(b: &[u8; 4]) -> u32 {
@@ -165,41 +231,108 @@ fn text(value: &[u8]) -> String {
     String::from_utf8_lossy(value).trim_end_matches('\0').to_string()
 }
 
-/// Reads CD frames from a CHD one hunk at a time.
-pub struct FrameReader<'a> {
-    chd: &'a mut Chd<BufReader<File>>,
-    hunk: Vec<u8>,
-    hunk_num: Option<u32>,
-    compressed: Vec<u8>,
+/// Reads sectors from a CD image: a CHD one hunk at a time, or a CUE sheet's (or ISO's)
+/// files. Every sector comes as the track stores it: 2048 bytes of user data or 2352 raw
+/// bytes for data, and 2352 bytes of little-endian samples for audio, whatever the image.
+pub struct DiscReader {
+    inner: Inner,
+    buf: Vec<u8>,
 }
 
-impl<'a> FrameReader<'a> {
-    pub fn new(chd: &'a mut Chd<BufReader<File>>) -> Self {
-        let hunk = chd.get_hunksized_buffer();
-        FrameReader { chd, hunk, hunk_num: None, compressed: Vec::new() }
+enum Inner {
+    Chd { chd: Box<Chd<BufReader<File>>>, hunk: Vec<u8>, hunk_num: Option<u32>, compressed: Vec<u8> },
+    Files { paths: Vec<PathBuf>, open: Vec<Option<(BufReader<File>, u64)>> },
+}
+
+impl DiscReader {
+    pub fn open(toc: &DiscToc) -> Result<DiscReader> {
+        let inner = match toc.format {
+            ImageFormat::Chd => {
+                let chd = open_chd(&toc.path)?;
+                let hunk = chd.get_hunksized_buffer();
+                Inner::Chd { chd: Box::new(chd), hunk, hunk_num: None, compressed: Vec::new() }
+            }
+            ImageFormat::Cue | ImageFormat::Iso => {
+                Inner::Files { paths: toc.files.clone(), open: toc.files.iter().map(|_| None).collect() }
+            }
+        };
+        Ok(DiscReader { inner, buf: vec![0; 2352] })
     }
 
-    /// The 2352 bytes of sector data in CHD frame `frame`.
-    pub fn sector(&mut self, frame: u64) -> Result<&[u8]> {
-        let hunk_size = self.hunk.len() as u64;
-        let pos = frame * CHD_FRAME;
-        let num = (pos / hunk_size) as u32;
-        if self.hunk_num != Some(num) {
-            self.chd
-                .hunk(num)
-                .and_then(|mut h| h.read_hunk_in(&mut self.compressed, &mut self.hunk))
-                .map_err(|e| anyhow!("can't read CHD hunk {num}: {e}"))?;
-            self.hunk_num = Some(num);
+    /// Sector `lba` of `track` (which may be in its stored pregap), as the track stores it.
+    pub fn sector(&mut self, track: &CdTrack, lba: u64) -> Result<&[u8]> {
+        let size = match track.kind {
+            TrackKind::Data { sector_size, .. } => sector_size as usize,
+            TrackKind::Audio => 2352,
+        };
+        let rel = lba as i64 - track.start as i64;
+        match (&mut self.inner, track.source) {
+            (Inner::Chd { chd, hunk, hunk_num, compressed }, Source::Chd { first_frame }) => {
+                let frame =
+                    u64::try_from(first_frame as i64 + rel).map_err(|_| anyhow!("sector {lba} isn't in the image"))?;
+                let hunk_size = hunk.len() as u64;
+                let pos = frame * CHD_FRAME;
+                let num = (pos / hunk_size) as u32;
+                if *hunk_num != Some(num) {
+                    chd.hunk(num)
+                        .and_then(|mut h| h.read_hunk_in(compressed, hunk))
+                        .map_err(|e| anyhow!("can't read CHD hunk {num}: {e}"))?;
+                    *hunk_num = Some(num);
+                }
+                let at = (pos % hunk_size) as usize;
+                self.buf.copy_from_slice(&hunk[at..at + 2352]);
+                // CHD stores CD audio big-endian.
+                if track.kind == TrackKind::Audio {
+                    swap_bytes(&mut self.buf);
+                }
+            }
+            (Inner::Files { paths, open }, Source::File { file, offset, stride, swap }) => {
+                let pos = u64::try_from(offset as i64 + rel * stride as i64)
+                    .map_err(|_| anyhow!("sector {lba} isn't in the image"))?;
+                if open[file].is_none() {
+                    let f =
+                        File::open(&paths[file]).with_context(|| format!("can't open {}", paths[file].display()))?;
+                    open[file] = Some((BufReader::with_capacity(1 << 20, f), 0));
+                }
+                let (reader, at) = open[file].as_mut().unwrap();
+                if *at != pos {
+                    reader.seek(SeekFrom::Start(pos))?;
+                }
+                // A file that ends inside a sector is read as if padded with zeros.
+                let want = &mut self.buf[..stride as usize];
+                let mut got = 0;
+                while got < want.len() {
+                    match reader.read(&mut want[got..]) {
+                        Ok(0) => break,
+                        Ok(n) => got += n,
+                        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                        Err(e) => {
+                            return Err(e).with_context(|| format!("can't read {}", paths[file].display()));
+                        }
+                    }
+                }
+                want[got..].fill(0);
+                *at = pos + got as u64;
+                if swap && track.kind == TrackKind::Audio {
+                    swap_bytes(&mut self.buf);
+                }
+            }
+            _ => bail!("track {} isn't in this image", track.number),
         }
-        let at = (pos % hunk_size) as usize;
-        Ok(&self.hunk[at..at + 2352])
+        Ok(&self.buf[..size])
     }
 }
 
-/// Calls `out` with each raw (2352-byte) sector from `from` to the track's end; `from`
-/// may reach back into the track's stored pregap.
+fn swap_bytes(buf: &mut [u8]) {
+    for pair in buf.chunks_exact_mut(2) {
+        pair.swap(0, 1);
+    }
+}
+
+/// Calls `out` with each sector from `from` to the track's end, as the track stores it;
+/// `from` may reach back into the track's stored pregap.
 pub fn read_raw_sectors(
-    chd: &mut Chd<BufReader<File>>,
+    reader: &mut DiscReader,
     track: &CdTrack,
     from: u64,
     mut out: impl FnMut(u64, &[u8]) -> Result<()>,
@@ -207,40 +340,337 @@ pub fn read_raw_sectors(
     if from + track.stored_pregap < track.start {
         bail!("track {} has no stored sectors before {}", track.number, track.start - track.stored_pregap);
     }
-    let mut reader = FrameReader::new(chd);
     for lba in from..track.end {
-        let frame = track.first_frame + lba - track.start;
-        out(lba, reader.sector(frame)?)?;
+        out(lba, reader.sector(track, lba)?)?;
     }
     Ok(())
 }
 
 /// Calls `out` with each sector of the data track, `sector_size` bytes each.
-pub fn read_data_track(
-    chd: &mut Chd<BufReader<File>>,
-    track: &CdTrack,
-    mut out: impl FnMut(&[u8]) -> Result<()>,
-) -> Result<()> {
-    let TrackKind::Data { sector_size, .. } = track.kind else { bail!("track {} isn't data", track.number) };
-    let mut reader = FrameReader::new(chd);
-    for lba in track.start..track.end {
-        let sector = reader.sector(track.first_frame + lba - track.start)?;
-        out(&sector[..sector_size as usize])?;
+pub fn read_data_track(reader: &mut DiscReader, track: &CdTrack, out: impl FnMut(&[u8]) -> Result<()>) -> Result<()> {
+    if track.kind == TrackKind::Audio {
+        bail!("track {} isn't data", track.number);
+    }
+    let mut out = out;
+    read_raw_sectors(reader, track, track.start, |_, s| out(s))
+}
+
+/// An audio track's samples, interleaved signed 16-bit (L, R, ...), from `from` (which
+/// may be in its stored pregap) to its end.
+pub fn read_audio_from(reader: &mut DiscReader, track: &CdTrack, from: u64) -> Result<Vec<i16>> {
+    if track.kind != TrackKind::Audio {
+        bail!("track {} isn't audio", track.number);
+    }
+    let mut samples = Vec::with_capacity((track.end.saturating_sub(from) * FRAMES_PER_SECTOR * 2) as usize);
+    read_raw_sectors(reader, track, from, |_, sector| {
+        samples.extend(sector.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])));
+        Ok(())
+    })?;
+    Ok(samples)
+}
+
+/// An audio track's samples, interleaved signed 16-bit (L, R, ...).
+pub fn read_audio_track(reader: &mut DiscReader, track: &CdTrack) -> Result<Vec<i16>> {
+    read_audio_from(reader, track, track.start)
+}
+
+const SYNC: [u8; 12] = [0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0];
+
+/// A lone ISO: one data track, 2048-byte sectors (or raw 2352-byte ones, if the file
+/// starts with a sector's sync pattern).
+fn read_iso(path: &Path) -> Result<DiscToc> {
+    let len = std::fs::metadata(path).with_context(|| format!("can't open {}", path.display()))?.len();
+    let mut head = [0u8; 16];
+    File::open(path)?.read_exact(&mut head).map_err(|_| anyhow!("the file is too short for a CD image"))?;
+    let kind = if head[..12] == SYNC && len % 2352 == 0 && matches!(head[15], 1 | 2) {
+        TrackKind::Data { sector_size: 2352, mode: head[15] }
+    } else if len % 2048 == 0 {
+        TrackKind::Data { sector_size: 2048, mode: 1 }
+    } else {
+        bail!("its size ({len} bytes) isn't a whole number of 2048- or 2352-byte sectors");
+    };
+    let TrackKind::Data { sector_size, .. } = kind else { unreachable!() };
+    let sectors = len / u64::from(sector_size);
+    check_length(sectors)?;
+    Ok(DiscToc {
+        tracks: vec![CdTrack {
+            number: 1,
+            kind,
+            start: 0,
+            end: sectors,
+            source: Source::File { file: 0, offset: 0, stride: u64::from(sector_size), swap: false },
+            stored_pregap: 0,
+            postgap: 0,
+        }],
+        end: sectors,
+        format: ImageFormat::Iso,
+        path: path.to_path_buf(),
+        files: vec![path.to_path_buf()],
+    })
+}
+
+fn check_length(sectors: u64) -> Result<()> {
+    if sectors > 99 * 60 * 75 {
+        bail!("the disc is longer than 99 minutes");
     }
     Ok(())
 }
 
-/// An audio track's samples, interleaved signed 16-bit (L, R, ...). CHD stores CD audio
-/// big-endian; these are native values.
-pub fn read_audio_track(chd: &mut Chd<BufReader<File>>, track: &CdTrack) -> Result<Vec<i16>> {
-    if track.kind != TrackKind::Audio {
-        bail!("track {} isn't audio", track.number);
+/// A file a CUE sheet names: where its sectors start, and how many bytes it holds.
+struct CueFile {
+    path: PathBuf,
+    /// The first sector's byte offset (a WAVE file's sample data starts after its header).
+    base: u64,
+    len: u64,
+    swap: bool,
+}
+
+/// One TRACK of a CUE sheet, positions in sectors from the start of its file.
+struct CueTrack {
+    number: u64,
+    kind: TrackKind,
+    file: usize,
+    index0: Option<u64>,
+    index1: Option<u64>,
+    pregap: u64,
+    postgap: u64,
+}
+
+/// The files a CUE sheet names, without checking them. Folder scans use it to leave out
+/// an `.iso` that belongs to a CUE sheet.
+pub fn cue_files(cue: &Path) -> Vec<PathBuf> {
+    let Ok(text) = std::fs::read(cue) else {
+        return Vec::new();
+    };
+    let dir = cue.parent().unwrap_or(Path::new(""));
+    String::from_utf8_lossy(&text)
+        .lines()
+        .filter_map(|line| {
+            let line = line.trim();
+            let rest = line.get(..5).filter(|k| k.eq_ignore_ascii_case("FILE "))?;
+            let _ = rest;
+            cue_file_name(&line[5..]).map(|(name, _)| dir.join(name))
+        })
+        .collect()
+}
+
+/// The name and type of a FILE line's arguments: `"name with spaces" BINARY` or
+/// `name BINARY`.
+fn cue_file_name(args: &str) -> Option<(String, String)> {
+    let args = args.trim();
+    if let Some(rest) = args.strip_prefix('"') {
+        let close = rest.find('"')?;
+        Some((rest[..close].to_string(), rest[close + 1..].trim().to_ascii_uppercase()))
+    } else {
+        let (name, kind) = args.rsplit_once(char::is_whitespace)?;
+        Some((name.trim().to_string(), kind.trim().to_ascii_uppercase()))
     }
-    let mut samples = Vec::with_capacity((track.sectors() * FRAMES_PER_SECTOR * 2) as usize);
-    let mut reader = FrameReader::new(chd);
-    for lba in track.start..track.end {
-        let sector = reader.sector(track.first_frame + lba - track.start)?;
-        samples.extend(sector.chunks_exact(2).map(|b| i16::from_be_bytes([b[0], b[1]])));
+}
+
+/// `mm:ss:ff` in sectors.
+fn msf(text: &str) -> Result<u64> {
+    let parts: Vec<u64> = text
+        .split(':')
+        .map(|p| p.trim().parse::<u64>())
+        .collect::<Result<_, _>>()
+        .map_err(|_| anyhow!("bad time {text:?}"))?;
+    match parts[..] {
+        [m, s, f] if s < 60 && f < 75 => Ok((m * 60 + s) * 75 + f),
+        _ => bail!("bad time {text:?}"),
     }
-    Ok(samples)
+}
+
+/// A WAVE file's sample data (offset and length), which must be CD audio: 16-bit stereo
+/// PCM at 44.1 kHz.
+fn wave_data(path: &Path) -> Result<(u64, u64)> {
+    let mut f = BufReader::new(File::open(path).with_context(|| format!("can't open {}", path.display()))?);
+    let mut riff = [0u8; 12];
+    f.read_exact(&mut riff).map_err(|_| anyhow!("{} isn't a WAVE file", path.display()))?;
+    if &riff[..4] != b"RIFF" || &riff[8..] != b"WAVE" {
+        bail!("{} isn't a WAVE file", path.display());
+    }
+    let mut at = 12u64;
+    let mut format_ok = false;
+    loop {
+        let mut head = [0u8; 8];
+        f.read_exact(&mut head).map_err(|_| anyhow!("{} has no sample data", path.display()))?;
+        let size = u64::from(u32::from_le_bytes(head[4..].try_into().unwrap()));
+        at += 8;
+        match &head[..4] {
+            b"fmt " => {
+                let mut fmt = vec![0u8; size as usize];
+                f.read_exact(&mut fmt)?;
+                let word = |i: usize| u16::from_le_bytes([fmt[i], fmt[i + 1]]);
+                let rate = u32::from_le_bytes(fmt[4..8].try_into().unwrap());
+                // PCM, or WAVE_FORMAT_EXTENSIBLE holding PCM
+                let pcm = word(0) == 1 || (word(0) == 0xFFFE && fmt.len() >= 26 && word(24) == 1);
+                if fmt.len() < 16 || !pcm || word(2) != 2 || rate != 44_100 || word(14) != 16 {
+                    bail!("{} isn't CD audio (16-bit stereo PCM at 44.1 kHz)", path.display());
+                }
+                format_ok = true;
+            }
+            b"data" => {
+                if !format_ok {
+                    bail!("{} has no format chunk before its samples", path.display());
+                }
+                let len = std::fs::metadata(path)?.len();
+                return Ok((at, size.min(len.saturating_sub(at))));
+            }
+            _ => {
+                f.seek_relative((size + (size & 1)) as i64)?;
+            }
+        }
+        at += size + (size & 1);
+    }
+}
+
+/// A CUE sheet and its files, laid out as chdman would lay them out in a CHD.
+fn read_cue(path: &Path) -> Result<DiscToc> {
+    let text = std::fs::read(path).with_context(|| format!("can't open {}", path.display()))?;
+    let text = String::from_utf8_lossy(&text);
+    let dir = path.parent().unwrap_or(Path::new(""));
+    let mut files: Vec<CueFile> = Vec::new();
+    let mut tracks: Vec<CueTrack> = Vec::new();
+    for (n, line) in text.lines().enumerate() {
+        let line = line.trim();
+        let (word, args) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
+        let args = args.trim();
+        let at = || format!("line {}", n + 1);
+        match word.to_ascii_uppercase().as_str() {
+            "FILE" => {
+                let (name, kind) = cue_file_name(args).ok_or_else(|| anyhow!("bad FILE line ({})", at()))?;
+                let file = dir.join(&name);
+                let (base, len, swap) = match kind.as_str() {
+                    "BINARY" | "MOTOROLA" => {
+                        let len = std::fs::metadata(&file)
+                            .with_context(|| format!("can't find {name}, which the CUE sheet names"))?
+                            .len();
+                        (0, len, kind == "MOTOROLA")
+                    }
+                    "WAVE" => {
+                        let (base, len) = wave_data(&file)?;
+                        (base, len, false)
+                    }
+                    other => {
+                        bail!("{name} is a {other} file; only BINARY and WAVE files are supported")
+                    }
+                };
+                files.push(CueFile { path: file, base, len, swap });
+            }
+            "TRACK" => {
+                let mut it = args.split_whitespace();
+                let number: u64 =
+                    it.next().and_then(|v| v.parse().ok()).ok_or_else(|| anyhow!("bad TRACK line ({})", at()))?;
+                let kind = match it.next().unwrap_or("").to_ascii_uppercase().as_str() {
+                    "AUDIO" => TrackKind::Audio,
+                    "MODE1/2048" => TrackKind::Data { sector_size: 2048, mode: 1 },
+                    "MODE1/2352" => TrackKind::Data { sector_size: 2352, mode: 1 },
+                    "MODE2/2352" => TrackKind::Data { sector_size: 2352, mode: 2 },
+                    other => bail!("track {number} has an unsupported type ({other})"),
+                };
+                if files.is_empty() {
+                    bail!("track {number} comes before any FILE line");
+                }
+                if number != tracks.len() as u64 + 1 || number > 99 {
+                    bail!("track {number} is out of order");
+                }
+                tracks.push(CueTrack {
+                    number,
+                    kind,
+                    file: files.len() - 1,
+                    index0: None,
+                    index1: None,
+                    pregap: 0,
+                    postgap: 0,
+                });
+            }
+            "INDEX" | "PREGAP" | "POSTGAP" => {
+                let t = tracks.last_mut().ok_or_else(|| anyhow!("{word} before any TRACK ({})", at()))?;
+                if t.file != files.len() - 1 {
+                    bail!("track {} spans two files, which isn't supported", t.number);
+                }
+                match word.to_ascii_uppercase().as_str() {
+                    "PREGAP" => t.pregap = msf(args)?,
+                    "POSTGAP" => t.postgap = msf(args)?,
+                    _ => {
+                        let (index, time) =
+                            args.split_once(char::is_whitespace).ok_or_else(|| anyhow!("bad INDEX line ({})", at()))?;
+                        match index.parse::<u32>() {
+                            Ok(0) => t.index0 = Some(msf(time)?),
+                            Ok(1) => t.index1 = Some(msf(time)?),
+                            Ok(_) => {} // later indexes are inside the track
+                            Err(_) => bail!("bad INDEX line ({})", at()),
+                        }
+                    }
+                }
+            }
+            _ => {} // REM, CATALOG, TITLE, PERFORMER, FLAGS, ISRC, ...
+        }
+    }
+    if tracks.is_empty() {
+        bail!("the CUE sheet has no tracks");
+    }
+
+    // Byte offset of each track's INDEX 01 (and first index) in its file. Within one file
+    // each sector has the size of the track it belongs to.
+    let stride = |t: &CueTrack| match t.kind {
+        TrackKind::Data { sector_size, .. } => u64::from(sector_size),
+        TrackKind::Audio => 2352,
+    };
+    let mut out: Vec<CdTrack> = Vec::new();
+    let mut toc_end = 0u64;
+    let mut prev: Option<(usize, u64, u64)> = None; // (file, INDEX 01 sector, its byte offset)
+    for (i, t) in tracks.iter().enumerate() {
+        let index1 = t.index1.ok_or_else(|| anyhow!("track {} has no INDEX 01", t.number))?;
+        let first = t.index0.unwrap_or(index1);
+        if first > index1 {
+            bail!("track {}'s INDEX 00 comes after its INDEX 01", t.number);
+        }
+        if t.index0.is_some() && t.pregap > 0 {
+            bail!("track {} has both a PREGAP and an INDEX 00, which isn't supported", t.number);
+        }
+        let file = &files[t.file];
+        let first_byte = match prev {
+            Some((f, p1, p1_byte)) if f == t.file => {
+                if first < p1 {
+                    bail!("track {} starts before track {} in {}", t.number, t.number - 1, file.path.display());
+                }
+                p1_byte + (first - p1) * stride(&tracks[i - 1])
+            }
+            _ => file.base + first * stride(t),
+        };
+        let index1_byte = first_byte + (index1 - first) * stride(t);
+        // The track runs to the next track's first index in the same file, or the file's end.
+        let frames = match tracks.get(i + 1).filter(|n| n.file == t.file) {
+            Some(n) => {
+                let next_first = n.index0.or(n.index1).ok_or_else(|| anyhow!("track {} has no INDEX 01", n.number))?;
+                next_first
+                    .checked_sub(index1)
+                    .ok_or_else(|| anyhow!("track {} starts before track {}", n.number, t.number))?
+            }
+            None => (file.base + file.len).saturating_sub(index1_byte).div_ceil(stride(t)),
+        };
+        let stored = index1 - first;
+        let start = if out.is_empty() { 0 } else { toc_end + stored + t.pregap };
+        let end = start + frames;
+        out.push(CdTrack {
+            number: t.number as u8,
+            kind: t.kind,
+            start,
+            end,
+            source: Source::File { file: t.file, offset: index1_byte, stride: stride(t), swap: file.swap },
+            stored_pregap: stored,
+            postgap: t.postgap,
+        });
+        toc_end = end + t.postgap;
+        prev = Some((t.file, index1, index1_byte));
+    }
+    check_length(toc_end)?;
+    Ok(DiscToc {
+        tracks: out,
+        end: toc_end,
+        format: ImageFormat::Cue,
+        path: path.to_path_buf(),
+        files: files.into_iter().map(|f| f.path).collect(),
+    })
 }

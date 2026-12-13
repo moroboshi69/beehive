@@ -5,10 +5,10 @@ emulation-only forks of three libretro cores:
 
 - **SNES MSU-1** games (the ROM, the `.msu` data file and all its `.pcm` audio tracks), played
   by [Snes9x Beehive](https://github.com/moroboshi69/snes9x-beehive).
-- **Mega Drive MSU-MD** games (the `.md` ROM and its `.chd` CD image of music) and
-  **Sega CD** games (a `.chd` alone), played by
+- **Mega Drive MSU-MD** games (the `.md` ROM and its CD image of music) and
+  **Sega CD** games (a CD image alone), played by
   [Genesis Plus GX Beehive](https://github.com/moroboshi69/genesis-plus-gx-beehive).
-- **PC Engine CD** games (a `.chd` alone), played by
+- **PC Engine CD** games (a CD image alone), played by
   [Beetle PCE Fast Beehive](https://github.com/moroboshi69/beetle-pce-fast-beehive).
 
 MSU-1 packs are often 1–2 GB of uncompressed PCM audio. With lossy audio (Ogg Vorbis) a
@@ -59,7 +59,8 @@ Audio quality (`-p`), smallest packs first. Sizes are per hour of CD music, meas
 
 The lowest steps are for saving the most space; music gets duller and fuzzier below `handheld`.
 
-`pack` takes a game's folder, its `.msu` file, or for MSU-MD its `.md` or `.chd` file.
+`pack` takes a game's folder, its `.msu` file, its `.md` (MSU-MD), or a disc game's CD
+image (see [CD images](#cd-images-chd-cue-iso)).
 
 ## MSU-MD (Mega Drive)
 
@@ -83,7 +84,7 @@ folder.
 ./target/release/beehive pack "Sonic CD (Europe).chd"
 ```
 
-A `.chd` with no Mega Drive ROM of the same name next to it is packed as a Sega CD game if
+A CD image (`.chd`, `.cue` or `.iso`) with no Mega Drive ROM of the same name next to it is packed as a Sega CD game if
 its first track is a Sega CD data track (other discs are skipped when you pack a folder).
 The data track is compressed with seekable zstd (`--zstd-level`, 19 by default), after
 dropping each sector's 304 bytes of sync, header and error correction when every sector is
@@ -100,7 +101,7 @@ discs, pack each disc and list the packs in an `.m3u` file, as you would the `.c
 ./target/release/beehive pack "Gate of Thunder (Japan).chd"
 ```
 
-A `.chd` alone is packed as a PC Engine CD game if its first data track is a PC Engine
+A CD image alone (`.chd`, `.cue` or `.iso`) is packed as a PC Engine CD game if its first data track is a PC Engine
 CD's. All of its data tracks (a disc can have several, anywhere) go into one seekable-zstd
 stream, stored as 2048-byte user data whenever a sector's sync, header and error correction
 can be rebuilt from it; the few sectors that can't (some discs have blank ones) are kept
@@ -113,9 +114,29 @@ The Beetle PCE Fast Beehive core plays a pack like the `.chd`, with the same BIO
 sub-channel exactly as it reads them from the `.chd`. Multi-disc games work with an `.m3u`
 list of packs.
 
+## CD images (.chd, .cue, .iso)
+
+Every disc game (MSU-MD, Sega CD, PC Engine CD) can come as any of these, and packs the
+same way:
+
+- **`.chd`**, as made by chdman.
+- **`.cue`** with the files it names: one `.bin` for the whole disc, a `.bin` per track,
+  or "ISO + WAV" (data tracks as `.iso`, audio as `.wav`, 16-bit stereo 44.1 kHz). Pick
+  or drop the `.cue`; the `.bin`/`.iso`/`.wav` files beside it are found from it.
+- **`.iso`** alone: a single data track, so a Sega CD game without its CD audio.
+
+A disc is laid out exactly as in the `.chd` chdman would make from the same files, so a
+`.cue` packs to the very same `.hive` as its `.chd` (checked on Sega CD and PC Engine CD
+discs, converted with `chdman extractcd`). The one exception is ISO + WAV: an `.iso` holds
+only each sector's 2048 bytes of data, so the rare sectors that aren't plain data (some
+PC Engine CDs have a few blank ones) can't come back exactly. When a folder holds the same
+game as both `.chd` and `.cue`, the `.chd` is used.
+
+Other audio files in a `.cue` (MP3, FLAC, Ogg) aren't supported yet; Beehive says so.
+
 ## The desktop app
 
-The Beehive app packs many games in one go. Drag folders or game files (`.msu`, `.md`, `.chd`: MSU-1, MSU-MD, Sega CD and PC Engine CD games)
+The Beehive app packs many games in one go. Drag folders or game files (`.msu`, `.md`, `.chd`, `.cue`, `.iso`: MSU-1, MSU-MD, Sega CD and PC Engine CD games)
 anywhere onto the window, or use Add folder / Add game file; every drop or pick adds the games
 it finds to the queue, from as many folders as you like. "Include subfolders" also searches
 the folders inside. Files that can't be used (an `.msu` with no ROM next to it, say) are
