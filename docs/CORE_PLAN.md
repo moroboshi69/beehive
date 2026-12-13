@@ -127,7 +127,7 @@ Also: `tests/Makefile` hard-codes `.so`. Add `.dylib` detection so `make check` 
 ## 7. Toolchains
 
 - **macOS (local):** `make -C libretro`. Works today (12 s build). Baseline tests pass with
-  `CORE=../libretro/snes9x_libretro.dylib`.
+  `CORE=../libretro/snes9x_beehive_libretro.dylib`.
 - **Windows:** `brew install mingw-w64`, then `make -C libretro platform=win CC=x86_64-w64-mingw32-gcc ...`.
 - **Linux / handheld (R36S, aarch64):** build in Docker or on the R36S buildroot toolchain the
   user already has. CI on GitHub Actions can run the Linux and mingw builds on every push.
