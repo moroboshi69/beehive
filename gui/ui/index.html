@@ -25,59 +25,57 @@
   <button id="check-hive" class="ghost">Check a .hive…</button>
 </header>
 
-<main>
-  <!-- Source: empty state -->
-  <section id="source-empty" class="drop" tabindex="-1">
+<main id="main">
+ <div id="left" class="pane">
+  <!-- Nothing queued yet: one big drop zone -->
+  <section id="empty" class="drop" tabindex="-1">
     <div class="drop-inner">
       <svg class="drop-icon" viewBox="0 0 48 48" aria-hidden="true"><path d="M6 14a4 4 0 0 1 4-4h9l4 4h15a4 4 0 0 1 4 4v18a4 4 0 0 1-4 4H10a4 4 0 0 1-4-4z" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linejoin="round"/><path d="M24 20v12m-5-5l5 5 5-5" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
-      <p class="drop-title">Drop a folder of games, or one game's file, here</p>
-      <p class="drop-sub">Every MSU-1 game (.msu), MSU-MD game (.md + .chd) and Sega CD game (.chd) becomes its own .hive.</p>
+      <p class="drop-title">Drag folders of games, or game files, here</p>
+      <p class="drop-sub">Every MSU-1 game (.msu), MSU-MD game (.md + .chd) and Sega CD game (.chd) found joins the queue and becomes its own .hive. Drop as many as you like, from different folders.</p>
       <div class="row gap">
-        <button id="pick-folder" class="primary">Choose folder…</button>
-        <button id="pick-msu">Choose a game file…</button>
+        <button class="primary add-folder">Add folder…</button>
+        <button class="add-file">Add game file…</button>
       </div>
       <label class="check"><input type="checkbox" class="recursive"> Include subfolders</label>
     </div>
   </section>
 
-  <!-- Source chosen -->
-  <section id="source-set" class="card hidden">
+  <!-- The queue: games waiting, packing, and packed (kept between launches) -->
+  <section id="queue-card" class="card hidden">
     <div class="card-head">
-      <h2>Source</h2>
+      <div class="row gap"><h2>Queue</h2><span class="muted" id="queue-counts"></span></div>
+      <div class="row gap">
+        <button class="small add-folder">Add folder…</button>
+        <button class="small add-file">Add game file…</button>
+        <button class="small" id="clear-finished">Clear finished</button>
+      </div>
+    </div>
+    <div class="drop-strip">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11m-5-5l5 5 5-5M5 20h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <span>Drag more folders or game files anywhere on this window to add them to the queue</span>
       <label class="check"><input type="checkbox" class="recursive"> Include subfolders</label>
     </div>
-    <div class="path-row">
-      <span class="path" id="source-path"></span>
-      <button id="change-source" class="small" title="Choose a folder of games">Folder…</button>
-      <button id="change-source-file" class="small" title="Choose one game's .msu, .md or .chd file">Game file…</button>
-    </div>
-  </section>
-
-  <section id="games-card" class="card hidden">
-    <div class="card-head">
-      <label class="check select-all"><input type="checkbox" id="select-all"> <h2 id="games-title">Games</h2></label>
-      <span class="muted" id="games-total"></span>
-    </div>
-    <ul id="games" class="games"></ul>
-    <div id="no-games" class="empty hidden">
-      <p><strong>No MSU-1, MSU-MD or Sega CD games found here.</strong></p>
-      <p class="muted">An MSU-1 game is an .msu file with a ROM of the same name (.sfc or .smc) and its tracks named like <code>Game-1.pcm</code>. An MSU-MD game is a <code>.md</code> ROM with a <code>.chd</code> of the same name. A Sega CD game is a <code>.chd</code> on its own. Games in subfolders need “Include subfolders”.</p>
-    </div>
+    <ul id="queue" class="games"></ul>
     <details id="problems" class="problems hidden">
       <summary id="problems-title"></summary>
       <ul id="problems-list"></ul>
     </details>
   </section>
+ </div>
 
-  <section id="output-card" class="card hidden">
-    <div class="card-head"><h2>Output</h2></div>
-    <div class="presets" role="radiogroup" aria-label="Audio quality">
-      <label class="preset"><input type="radio" name="preset" value="handheld" checked>
-        <span class="preset-name">Handheld</span><span class="preset-desc">Vorbis · smallest</span><span class="preset-size" data-preset="handheld"></span></label>
-      <label class="preset"><input type="radio" name="preset" value="balanced">
-        <span class="preset-name">Balanced</span><span class="preset-desc">Vorbis · higher quality</span><span class="preset-size" data-preset="balanced"></span></label>
-      <label class="preset"><input type="radio" name="preset" value="archival">
-        <span class="preset-name">Archival</span><span class="preset-desc">FLAC · lossless</span><span class="preset-size" data-preset="archival"></span></label>
+ <!-- Drag (or focus and use the arrow keys) to resize the panels; double-click to reset -->
+ <div id="splitter" class="splitter" role="separator" aria-orientation="vertical" aria-label="Resize the queue and settings panels" tabindex="0" title="Drag to resize · double-click to reset"></div>
+
+ <aside id="side" class="pane side">
+  <section id="output-card" class="card">
+    <div class="card-head"><h2>Audio quality</h2><span class="muted" id="quality-estimate"></span></div>
+    <div class="quality">
+      <div class="quality-now"><b id="quality-name"></b> <span class="muted" id="quality-desc"></span></div>
+      <input type="range" id="quality" min="0" max="6" step="1" value="3" aria-label="Audio quality">
+      <div class="quality-ticks" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+      <div class="quality-ends" aria-hidden="true"><span>Smaller packs</span><span>Better sound</span></div>
+      <p class="quality-note muted">Mega Drive and Sega CD games can't use Lossless and pack at High. Each game in the queue can also have its own quality.</p>
     </div>
     <div class="dest">
       <span class="dest-label">Save packs to</span>
@@ -87,22 +85,22 @@
       </div>
     </div>
   </section>
+ </aside>
 </main>
 
-<footer id="footer" class="footer hidden">
+<footer id="footer" class="footer">
   <div class="footer-info">
     <div id="footer-text"></div>
     <div id="overall" class="meter hidden"><div class="meter-fill" id="overall-fill"></div></div>
   </div>
   <div class="row gap" id="footer-actions">
-    <button id="reveal" class="hidden">Show in Finder</button>
     <button id="cancel" class="hidden">Cancel</button>
     <button id="pack" class="primary">Pack</button>
   </div>
 </footer>
 
 <div id="toast" class="toast hidden" role="status"></div>
-<div id="drag-veil" class="veil hidden"><p>Drop to scan</p></div>
+<div id="drag-veil" class="veil hidden"><p>Drop to add to the queue</p></div>
 
 <script src="app.js"></script>
 </body>

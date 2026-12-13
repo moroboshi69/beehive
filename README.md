@@ -42,7 +42,19 @@ While packing, encoded tracks wait on disk in a `Game.hive.tracks` folder next t
 so memory use no longer grows with the size of the pack (an archival F-Zero pack went from
 3.2 GB to 0.6 GB). The folder is removed when packing ends, whether it worked, failed or was cancelled.
 
-Presets: `handheld` (Vorbis q4), `balanced` (Vorbis q6), `archival` (FLAC).
+Audio quality (`-p`), smallest packs first. Sizes are per hour of CD music, measured on Sonic CD:
+
+| `-p` | Audio | About per hour |
+|---|---|---|
+| `smallest` | Vorbis q−1 | 20 MB |
+| `tiny` | Vorbis q1 | 34 MB |
+| `small` | Vorbis q2 | 41 MB |
+| `handheld` (default) | Vorbis q4 | 55 MB |
+| `balanced` | Vorbis q6 | 80 MB |
+| `high` | Vorbis q8 | 107 MB |
+| `archival` (or `lossless`) | FLAC | 300–380 MB |
+
+The lowest steps are for saving the most space; music gets duller and fuzzier below `handheld`.
 
 `pack` takes a game's folder, its `.msu` file, or for MSU-MD its `.md` or `.chd` file.
 
@@ -53,8 +65,8 @@ Presets: `handheld` (Vorbis q4), `balanced` (Vorbis q6), `archival` (FLAC).
 ```
 
 The `.md` and the `.chd` with the same name become one `.hive`: the ROM goes in as-is and
-every CD audio track becomes Ogg Vorbis (`handheld` or `balanced`; Genesis Plus GX has no FLAC
-decoder, so `archival` is refused). The disc's table of contents goes in the manifest, so the
+every CD audio track becomes Ogg Vorbis (any step but `archival`: Genesis Plus GX has no FLAC
+decoder). The disc's table of contents goes in the manifest, so the
 core presents exactly the same disc. Most MSU-MD discs are audio only; a data track, if
 there is one, is kept as-is.
 
@@ -81,12 +93,22 @@ discs, pack each disc and list the packs in an `.m3u` file, as you would the `.c
 
 ## The desktop app
 
-The Beehive app packs many games in one go. Choose (or drop onto the window) a folder or an
-`.msu` file. Every `.msu` it finds is one game: that game's ROM (same name, `.sfc` or `.smc`)
-and its `-N.pcm` tracks become one `.hive` in the destination folder you pick. "Include
-subfolders" also searches the folders inside. Each game shows its track count, music length
-and an estimate of the pack size for the chosen preset; untick any you don't want. Files
-that can't be used (an `.msu` with no ROM next to it, say) are listed with the reason.
+The Beehive app packs many games in one go. Drag folders or game files (`.msu`, `.md`, `.chd`)
+anywhere onto the window, or use Add folder / Add game file; every drop or pick adds the games
+it finds to the queue, from as many folders as you like. "Include subfolders" also searches
+the folders inside. Files that can't be used (an `.msu` with no ROM next to it, say) are
+listed with the reason.
+
+- **Audio quality** is a slider with the seven steps above. Each game in the queue shows its
+  estimated pack size and can have its own quality instead of the slider's. Mega Drive and
+  Sega CD games pack at High when Lossless is chosen.
+- **Pack** works through the queue one game at a time, showing each game's progress. Games
+  added while it packs join the end of the queue; Stop puts the current game back to waiting.
+  A game that fails shows why, with Try again.
+- **Packed games** stay in the list with their sizes and saving, the quality used, the time
+  taken and a Show in Finder button. The list is kept between launches; Clear finished empties it.
+- The queue and the settings sit side by side; drag the divider between them to resize
+  (double-click it to reset).
 
 Dropping a `.hive` on the window checks it, like `beehive verify`.
 

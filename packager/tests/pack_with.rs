@@ -185,3 +185,31 @@ fn encoded_tracks_wait_on_disk_and_are_cleaned_up() {
     assert!(!bad_out.exists());
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// Every Vorbis step packs a game that verifies, and Smallest is the smallest. (On real music every step is smaller than the next: Sonic CD's 52 minutes take
+/// 17, 29, 35, 48, 69 and 93 MB. The test game's pure tones put Tiny and Small above
+/// Handheld, even Small above High, as libvorbis's low modes treat tones differently, so
+/// only the ends and the steps from Handheld up are compared.)
+#[test]
+fn every_vorbis_step_packs_and_smallest_is_smallest() {
+    let dir = scratch("steps");
+    let game = dir.join("game");
+    beehive::testpack::generate(&game).unwrap();
+    let mut sizes = Vec::new();
+    for preset in Preset::ALL.into_iter().filter(|p| *p != Preset::Archival) {
+        let out = dir.join(format!("{}.hive", preset.label()));
+        let opts = PackOptions { preset, ..options() };
+        pack_with(&game, &out, &opts, &|_| {}, &AtomicBool::new(false)).unwrap();
+        let manifest = beehive::verify::verify(&out).unwrap();
+        let (mut zip, _) = beehive::verify::open(&out).unwrap();
+        let audio: usize =
+            manifest.tracks.iter().map(|t| beehive::verify::read_entry(&mut zip, &t.path).unwrap().len()).sum();
+        sizes.push((preset.label(), audio));
+    }
+    let smallest = sizes[0].1;
+    let high = sizes[5].1;
+    assert!(sizes.iter().all(|(_, n)| smallest <= *n), "{sizes:?}");
+    assert!(smallest * 2 < high, "Smallest should be far smaller than High: {sizes:?}");
+    assert!(sizes[3].1 < sizes[4].1 && sizes[4].1 < high, "Handheld < Balanced < High: {sizes:?}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}

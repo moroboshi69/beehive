@@ -216,7 +216,7 @@ fn pack_inner(
     let codec = opts.audio.unwrap_or_else(|| opts.preset.codec());
     if codec != AudioCodec::Vorbis {
         let kind = if system == System::Megacd { "Sega CD" } else { "MSU-MD" };
-        bail!("{kind} packs need Vorbis audio (handheld or balanced): Genesis Plus GX can't play {}", codec.extension());
+        bail!("{kind} packs need Vorbis audio (any quality but lossless): Genesis Plus GX can't play {}", codec.extension());
     }
     let audio_tracks: Vec<&disc::CdTrack> = game.toc.audio_tracks().collect();
     let shown = game.rom.as_ref().unwrap_or(&game.chd);

@@ -12,9 +12,9 @@
       {
         "label": "main",
         "title": "Beehive",
-        "width": 760,
-        "height": 700,
-        "minWidth": 600,
+        "width": 1060,
+        "height": 720,
+        "minWidth": 840,
         "minHeight": 560,
         "dragDropEnabled": true
       }
@@ -25,10 +25,18 @@
   },
   "bundle": {
     "active": true,
-    "targets": ["app"],
+    "targets": [
+      "app"
+    ],
     "category": "Utility",
     "shortDescription": "Pack MSU-1 games into single .hive files",
     "longDescription": "Beehive packs an MSU-1 game folder (ROM, data file and PCM tracks) into one .hive file with compressed audio, for the Snes9x Beehive libretro core.",
-    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.ico"]
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ]
   }
 }

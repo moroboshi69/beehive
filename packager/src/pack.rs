@@ -13,29 +13,68 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum, serde::Serialize, serde::Deserialize)]
+/// How the audio is stored: six Ogg Vorbis quality steps, smallest first, then lossless
+/// FLAC. Sizes are per hour of CD-quality stereo music, measured on game soundtracks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, clap::ValueEnum, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Preset {
-    /// Ogg Vorbis q4: smallest, for handhelds (~55 MB per hour of music)
+    /// Ogg Vorbis q-1: the smallest packs; music sounds muffled (~20 MB per hour)
+    Smallest,
+    /// Ogg Vorbis q1 (~34 MB per hour)
+    Tiny,
+    /// Ogg Vorbis q2 (~41 MB per hour)
+    Small,
+    /// Ogg Vorbis q4: the default, good on a handheld (~55 MB per hour)
     Handheld,
-    /// Ogg Vorbis q6: higher quality (~90 MB per hour)
+    /// Ogg Vorbis q6: higher quality (~80 MB per hour)
     Balanced,
+    /// Ogg Vorbis q8: near transparent (~107 MB per hour)
+    High,
     /// FLAC: lossless (~300–380 MB per hour)
+    #[value(alias = "lossless")]
     Archival,
 }
 
 impl Preset {
+    /// Every step, smallest first.
+    pub const ALL: [Preset; 7] =
+        [Preset::Smallest, Preset::Tiny, Preset::Small, Preset::Handheld, Preset::Balanced, Preset::High, Preset::Archival];
+
     pub(crate) fn codec(self) -> AudioCodec {
         match self {
-            Preset::Handheld | Preset::Balanced => AudioCodec::Vorbis,
             Preset::Archival => AudioCodec::Flac,
+            _ => AudioCodec::Vorbis,
         }
     }
 
+    /// libvorbis quality, -0.1 to 1.0 (q-1 to q10).
     pub(crate) fn vorbis_quality(self) -> f32 {
         match self {
+            Preset::Smallest => -0.1,
+            Preset::Tiny => 0.1,
+            Preset::Small => 0.2,
             Preset::Handheld => 0.4,
-            _ => 0.6,
+            Preset::Balanced => 0.6,
+            Preset::High | Preset::Archival => 0.8,
+        }
+    }
+
+    /// The best step that is Ogg Vorbis: what a FLAC choice becomes for a game whose core
+    /// can't play FLAC (Genesis Plus GX).
+    pub fn without_flac(self) -> Preset {
+        if self == Preset::Archival { Preset::High } else { self }
+    }
+
+    /// The name shown to people.
+    pub fn label(self) -> &'static str {
+        match self {
+            Preset::Smallest => "Smallest",
+            Preset::Tiny => "Tiny",
+            Preset::Small => "Small",
+            Preset::Handheld => "Handheld",
+            Preset::Balanced => "Balanced",
+            Preset::High => "High",
+            Preset::Archival => "Lossless",
         }
     }
 }
