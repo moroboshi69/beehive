@@ -16,9 +16,9 @@ struct Cli {
 enum Command {
     /// Pack an MSU-1 game folder (ROM + .msu + -N.pcm files) into a .hive file
     Pack {
-        /// Folder holding the game's files
+        /// A game's .msu file, or a folder holding one game
         input: PathBuf,
-        /// Output file (default: <rom name>.hive next to the folder)
+        /// Output file (default: <name>.hive next to the game's folder)
         #[arg(short, long)]
         output: Option<PathBuf>,
         /// Audio quality preset
@@ -51,8 +51,10 @@ fn main() -> Result<()> {
             let output = match output {
                 Some(o) => o,
                 None => {
-                    let folder = beehive::msu::MsuFolder::scan(&input)?;
-                    let parent = input.canonicalize()?.parent().map(PathBuf::from).unwrap_or_default();
+                    let folder = beehive::msu::MsuFolder::open(&input)?;
+                    let game_dir = if input.is_file() { input.parent().unwrap_or(&input) } else { &input };
+                    let game_dir = if game_dir.as_os_str().is_empty() { std::path::Path::new(".") } else { game_dir };
+                    let parent = game_dir.canonicalize()?.parent().map(PathBuf::from).unwrap_or_default();
                     parent.join(format!("{}.hive", folder.base_name))
                 }
             };

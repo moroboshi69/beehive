@@ -118,9 +118,10 @@ pub fn pack(input: &Path, output: &Path, opts: &PackOptions) -> Result<PackRepor
     pack_with(input, output, opts, &print, &AtomicBool::new(false))
 }
 
-/// Packs a folder, reporting what it's doing to `progress` (called from several threads)
-/// and stopping with [`Cancelled`] soon after `cancel` is set. On cancel or any error
-/// before the pack is written, no output file is left behind.
+/// Packs one game, given as an `.msu` file or a folder holding one game, reporting what
+/// it's doing to `progress` (called from several threads) and stopping with
+/// [`Cancelled`] soon after `cancel` is set. On cancel or any error before the pack is
+/// written, no output file is left behind.
 pub fn pack_with(
     input: &Path,
     output: &Path,
@@ -128,8 +129,20 @@ pub fn pack_with(
     progress: &(dyn Fn(Progress) + Sync),
     cancel: &AtomicBool,
 ) -> Result<PackReport> {
+    let folder = MsuFolder::open(input)?;
+    pack_game(&folder, output, opts, progress, cancel)
+}
+
+/// Like [`pack_with`], for a game already found (e.g. by [`crate::msu::find_games`]).
+pub fn pack_game(
+    folder: &MsuFolder,
+    output: &Path,
+    opts: &PackOptions,
+    progress: &(dyn Fn(Progress) + Sync),
+    cancel: &AtomicBool,
+) -> Result<PackReport> {
     let partial = output.with_extension("hive.partial");
-    let result = pack_inner(input, output, &partial, opts, progress, cancel);
+    let result = pack_inner(folder, output, &partial, opts, progress, cancel);
     if let Err(e) = &result {
         // A pack that failed verification is kept for inspection; anything else is removed.
         if e.downcast_ref::<VerifyFailed>().is_none() {
@@ -155,14 +168,13 @@ fn check(cancel: &AtomicBool) -> Result<()> {
 }
 
 fn pack_inner(
-    input: &Path,
+    folder: &MsuFolder,
     output: &Path,
     partial: &Path,
     opts: &PackOptions,
     progress: &(dyn Fn(Progress) + Sync),
     cancel: &AtomicBool,
 ) -> Result<PackReport> {
-    let folder = MsuFolder::scan(input)?;
     progress(Progress::Found {
         rom: folder.rom.file_name().unwrap().to_string_lossy().into_owned(),
         tracks: folder.tracks.len(),

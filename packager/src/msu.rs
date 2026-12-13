@@ -11,7 +11,7 @@ const PCM_MAGIC: &[u8; 4] = b"MSU1";
 const PCM_HEADER: usize = 8;
 
 /// A folder holding one MSU-1 game.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct MsuFolder {
     /// File name shared by every file, e.g. `game` for `game.sfc`.
     pub base_name: String,
@@ -24,39 +24,62 @@ pub struct MsuFolder {
 }
 
 impl MsuFolder {
-    pub fn scan(dir: &Path) -> Result<Self> {
-        let mut roms = Vec::new();
-        let mut files = Vec::new();
-        for entry in std::fs::read_dir(dir).with_context(|| format!("can't read {}", dir.display()))? {
-            let path = entry?.path();
-            if !path.is_file() {
-                continue;
+    /// Opens one game: an `.msu` file, or a folder holding exactly one game.
+    pub fn open(path: &Path) -> Result<Self> {
+        if path.is_file() {
+            let is_msu = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("msu"));
+            if !is_msu {
+                bail!("{} is not a folder or an .msu file", path.display());
             }
-            let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-            if ext == "sfc" || ext == "smc" {
-                roms.push(path.clone());
-            }
-            files.push(path);
+            return Self::from_msu(path);
         }
-        let rom = match roms.len() {
-            0 => bail!("no .sfc or .smc ROM found in {}", dir.display()),
-            1 => roms.remove(0),
-            _ => bail!(
-                "more than one ROM in {}: {}",
-                dir.display(),
-                roms.iter().map(|p| p.file_name().unwrap().to_string_lossy()).collect::<Vec<_>>().join(", ")
+        let mut games = find_games(path, false)?;
+        match games.len() {
+            0 => bail!("no MSU-1 game found in {}", path.display()),
+            1 => games.remove(0).map_err(|p| anyhow::anyhow!("{}", p.message)),
+            n => bail!(
+                "{} holds {n} MSU-1 games; pass one of their .msu files instead",
+                path.display()
             ),
-        };
-        let base_name = rom.file_stem().unwrap().to_string_lossy().into_owned();
+        }
+    }
 
-        let mut data = None;
+    /// Kept for callers of the old name: same as [`MsuFolder::open`].
+    pub fn scan(dir: &Path) -> Result<Self> {
+        Self::open(dir)
+    }
+
+    /// The game an `.msu` file belongs to: `name.msu`, `name.sfc` (or `.smc`) and
+    /// `name-N.pcm`, all in the same folder.
+    pub fn from_msu(msu: &Path) -> Result<Self> {
+        let dir = msu.parent().unwrap_or(Path::new("."));
+        let base_name = msu
+            .file_stem()
+            .with_context(|| format!("{} has no file name", msu.display()))?
+            .to_string_lossy()
+            .into_owned();
+        let files = list_files(dir)?;
+        let rom = files
+            .iter()
+            .find(|p| {
+                let name = p.file_name().unwrap().to_string_lossy();
+                ["sfc", "smc"].iter().any(|ext| name.eq_ignore_ascii_case(&format!("{base_name}.{ext}")))
+            })
+            .cloned()
+            .with_context(|| format!("no ROM named \"{base_name}.sfc\" or \"{base_name}.smc\" next to it"))?;
+        Ok(Self::assemble(base_name, rom, Some(msu.to_path_buf()), &files))
+    }
+
+    /// Collects the data file and tracks belonging to `base_name` among `files`.
+    fn assemble(base_name: String, rom: PathBuf, data: Option<PathBuf>, files: &[PathBuf]) -> Self {
+        let mut data = data;
         let mut tracks = Vec::new();
         let mut warnings = Vec::new();
         let prefix = format!("{base_name}-");
-        for path in &files {
+        for path in files {
             let name = path.file_name().unwrap().to_string_lossy();
             let Some(stem) = name.strip_suffix(".pcm").or_else(|| name.strip_suffix(".PCM")) else {
-                if name.eq_ignore_ascii_case(&format!("{base_name}.msu")) {
+                if data.is_none() && name.eq_ignore_ascii_case(&format!("{base_name}.msu")) {
                     data = Some(path.clone());
                 }
                 continue;
@@ -68,19 +91,92 @@ impl MsuFolder {
             }
         }
         tracks.sort_by_key(|(n, _)| *n);
-
-        let stray_pcm = files.iter().any(|p| {
-            p.extension().is_some_and(|e| e.eq_ignore_ascii_case("pcm"))
-                && !tracks.iter().any(|(_, t)| t == p)
-        });
-        if stray_pcm {
-            warnings.push(format!(
-                "some .pcm files don't match the ROM name \"{base_name}-N.pcm\" and were ignored"
-            ));
-        }
-
-        Ok(Self { base_name, rom, data, tracks, warnings })
+        Self { base_name, rom, data, tracks, warnings }
     }
+}
+
+/// A game that couldn't be opened, with why.
+#[derive(Debug, Clone)]
+pub struct GameProblem {
+    pub path: PathBuf,
+    pub message: String,
+}
+
+/// Every MSU-1 game in a folder (and its subfolders, if `recursive`), sorted by path.
+///
+/// Each `.msu` file is one game. A folder with no `.msu` but exactly one ROM and some
+/// `-N.pcm` tracks for it is also taken as a game, since a few releases ship without
+/// the (often empty) `.msu`. A game that can't be opened is returned as a problem.
+pub fn find_games(dir: &Path, recursive: bool) -> Result<Vec<std::result::Result<MsuFolder, GameProblem>>> {
+    let mut out = Vec::new();
+    let mut dirs = vec![dir.to_path_buf()];
+    let mut first = true;
+    while let Some(d) = dirs.pop() {
+        let files = match list_files(&d) {
+            Ok(f) => f,
+            Err(e) if !first => {
+                out.push(Err(GameProblem { path: d.clone(), message: format!("{e:#}") }));
+                continue;
+            }
+            Err(e) => return Err(e),
+        };
+        first = false;
+        if recursive {
+            let mut subdirs: Vec<PathBuf> = std::fs::read_dir(&d)?
+                .filter_map(|e| e.ok().map(|e| e.path()))
+                .filter(|p| p.is_dir() && !is_hidden(p))
+                .collect();
+            subdirs.sort();
+            dirs.extend(subdirs.into_iter().rev());
+        }
+        let msus: Vec<&PathBuf> = files
+            .iter()
+            .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("msu")))
+            .collect();
+        if msus.is_empty() {
+            let roms: Vec<&PathBuf> = files.iter().filter(|p| is_rom(p)).collect();
+            if let [rom] = roms[..] {
+                let base = rom.file_stem().unwrap().to_string_lossy().into_owned();
+                let game = MsuFolder::assemble(base, rom.clone(), None, &files);
+                if !game.tracks.is_empty() {
+                    out.push(Ok(game));
+                }
+            }
+            continue;
+        }
+        for msu in msus {
+            out.push(MsuFolder::from_msu(msu).map_err(|e| GameProblem { path: msu.clone(), message: format!("{e:#}") }));
+        }
+    }
+    out.sort_by(|a, b| key(a).cmp(key(b)));
+    Ok(out)
+}
+
+fn key(g: &std::result::Result<MsuFolder, GameProblem>) -> &Path {
+    match g {
+        Ok(f) => f.data.as_deref().unwrap_or(&f.rom),
+        Err(p) => &p.path,
+    }
+}
+
+fn is_rom(p: &Path) -> bool {
+    p.extension().is_some_and(|e| e.eq_ignore_ascii_case("sfc") || e.eq_ignore_ascii_case("smc"))
+}
+
+fn is_hidden(p: &Path) -> bool {
+    p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.'))
+}
+
+fn list_files(dir: &Path) -> Result<Vec<PathBuf>> {
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(dir).with_context(|| format!("can't read {}", dir.display()))? {
+        let path = entry?.path();
+        if path.is_file() && !is_hidden(&path) {
+            files.push(path);
+        }
+    }
+    files.sort();
+    Ok(files)
 }
 
 /// One decoded MSU-1 `.pcm` track.

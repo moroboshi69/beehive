@@ -80,3 +80,44 @@ fn cancel_stops_and_leaves_nothing() {
     assert!(!out.with_extension("hive.partial").exists(), "no partial file left");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn finds_each_game_by_its_msu() {
+    use beehive::msu::{find_games, MsuFolder};
+    let dir = scratch("games");
+    // Two games side by side in one folder, plus one in a subfolder.
+    let pcm = |frames: usize| {
+        let mut b = b"MSU1\0\0\0\0".to_vec();
+        b.resize(8 + frames * 4, 0);
+        b
+    };
+    for (sub, name, tracks) in [("", "Alpha", 2), ("", "Beta Quest", 3), ("more", "Gamma", 1)] {
+        let d = dir.join(sub);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join(format!("{name}.sfc")), vec![0u8; 1024]).unwrap();
+        std::fs::write(d.join(format!("{name}.msu")), b"").unwrap();
+        for n in 1..=tracks {
+            std::fs::write(d.join(format!("{name}-{n}.pcm")), pcm(100)).unwrap();
+        }
+    }
+    // An .msu whose ROM is missing is reported, not fatal.
+    std::fs::write(dir.join("Orphan.msu"), b"").unwrap();
+
+    let top = find_games(&dir, false).unwrap();
+    let names: Vec<String> = top.iter().filter_map(|g| g.as_ref().ok()).map(|g| g.base_name.clone()).collect();
+    assert_eq!(names, ["Alpha", "Beta Quest"]);
+    let alpha = top.iter().filter_map(|g| g.as_ref().ok()).find(|g| g.base_name == "Alpha").unwrap();
+    assert_eq!(alpha.tracks.len(), 2, "Alpha has only its own tracks");
+    let problems: Vec<_> = top.iter().filter_map(|g| g.as_ref().err()).collect();
+    assert_eq!(problems.len(), 1);
+    assert!(problems[0].message.contains("Orphan.sfc"), "says which ROM is missing: {}", problems[0].message);
+
+    let all = find_games(&dir, true).unwrap();
+    assert_eq!(all.iter().filter(|g| g.is_ok()).count(), 3, "subfolder game found when recursive");
+
+    // One .msu opens just that game; a folder of two games asks for an .msu.
+    let beta = MsuFolder::open(&dir.join("Beta Quest.msu")).unwrap();
+    assert_eq!((beta.base_name.as_str(), beta.tracks.len()), ("Beta Quest", 3));
+    assert!(MsuFolder::open(&dir).is_err());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
