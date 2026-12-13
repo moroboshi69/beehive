@@ -1,0 +1,97 @@
+//! Packing the fake MSU-MD disc in tests/fixtures (a fake ROM, not a real game).
+
+use beehive::game::{find_games, Game};
+use beehive::manifest::{DataCodec, System, TocTrackType};
+use beehive::pack::{pack_with, PackOptions, Preset};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+
+fn scratch(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("beehive-md-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// A fake MSU-MD game: `Test Disc.md` (filler, labelled) and `Test Disc.chd`.
+fn make_game(dir: &Path) -> PathBuf {
+    let mut rom = vec![0u8; 128 * 1024];
+    let label = b"BEEHIVE TEST - NOT A REAL MEGA DRIVE ROM";
+    rom[0x100..0x100 + label.len()].copy_from_slice(label);
+    let rom_path = dir.join("Test Disc.md");
+    std::fs::write(&rom_path, rom).unwrap();
+    std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/test-disc.chd"), dir.join("Test Disc.chd")).unwrap();
+    rom_path
+}
+
+fn options(preset: Preset) -> PackOptions {
+    PackOptions { preset, audio: None, data: DataCodec::ZstdSeekable, zstd_level: 3, title: None }
+}
+
+#[test]
+fn packs_an_msu_md_game() {
+    let dir = scratch("pack");
+    let rom = make_game(&dir);
+    let out = dir.join("out.hive");
+    let report = pack_with(&rom, &out, &options(Preset::Handheld), &|_| {}, &AtomicBool::new(false)).unwrap();
+    assert_eq!(report.tracks, 3);
+
+    let m = beehive::verify::verify(&out).unwrap();
+    assert_eq!(m.system, System::Megadrive);
+    assert_eq!(m.rom.path, "rom.md");
+    assert_eq!(m.title.as_deref(), Some("Test Disc"));
+    let disc = m.disc.as_ref().unwrap();
+    let toc: Vec<(u8, TocTrackType, u64, u64)> = disc.toc.iter().map(|t| (t.number, t.kind, t.start, t.end)).collect();
+    assert_eq!(
+        toc,
+        [
+            (1, TocTrackType::Data, 0, 40),
+            (2, TocTrackType::Audio, 190, 265),
+            (3, TocTrackType::Audio, 303, 348),
+            (4, TocTrackType::Audio, 348, 446),
+        ]
+    );
+    assert_eq!(disc.end, 446);
+    assert_eq!((disc.data.sector_size, disc.data.mode, disc.data.sectors), (2048, 1, 40));
+    assert_eq!(disc.data.sha1, "0775c6fc240c2699a1faab3b6d70054eb0b6b5ff");
+    let tracks: Vec<(u16, u64, &str)> = m.tracks.iter().map(|t| (t.number, t.samples, t.path.as_str())).collect();
+    assert_eq!(tracks, [(2, 75 * 588, "tracks/2.ogg"), (3, 45 * 588, "tracks/3.ogg"), (4, 98 * 588, "tracks/4.ogg")]);
+    assert!(!beehive::pack::track_dir(&out).exists(), "track folder removed");
+
+    // CD tracks carry no loop tags (the game controls looping).
+    let (mut zip, _) = beehive::verify::open(&out).unwrap();
+    let ogg = beehive::verify::read_entry(&mut zip, "tracks/2.ogg").unwrap();
+    assert!(!ogg.windows(9).any(|w| w == b"LOOPSTART"), "no LOOPSTART tag");
+
+    // The same game opens from its .chd too.
+    assert!(matches!(Game::open(&dir.join("Test Disc.chd")).unwrap(), Game::MsuMd(_)));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn refuses_flac_for_msu_md() {
+    let dir = scratch("flac");
+    let rom = make_game(&dir);
+    let out = dir.join("out.hive");
+    let err = pack_with(&rom, &out, &options(Preset::Archival), &|_| {}, &AtomicBool::new(false)).unwrap_err();
+    assert!(format!("{err:#}").contains("Vorbis"), "{err:#}");
+    assert!(!out.exists() && !beehive::pack::track_dir(&out).exists());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn finds_msu_1_and_msu_md_games_together() {
+    let dir = scratch("mixed");
+    make_game(&dir);
+    beehive::testpack::generate(&dir).unwrap();
+    // A .chd with no ROM is someone's Mega-CD game, not an MSU-MD game: ignored.
+    std::fs::copy(dir.join("Test Disc.chd"), dir.join("Sonic CD.chd")).unwrap();
+    let games = find_games(&dir, false).unwrap();
+    let names: Vec<(&str, bool)> = games
+        .iter()
+        .map(|g| g.as_ref().unwrap())
+        .map(|g| (g.name(), matches!(g, Game::MsuMd(_))))
+        .collect();
+    assert_eq!(names, [("Test Disc", true), ("beehive-test", false)]);
+    std::fs::remove_dir_all(&dir).unwrap();
+}

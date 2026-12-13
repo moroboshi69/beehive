@@ -4,8 +4,11 @@
 //! future desktop GUI will use the same library.
 
 pub mod audio;
+pub mod disc;
+pub mod game;
 pub mod manifest;
 pub mod msu;
+pub mod msumd;
 pub mod pack;
 pub mod seekable;
 pub mod testpack;

@@ -8,14 +8,22 @@ use std::io::{BufWriter, Cursor, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::num::{NonZeroU32, NonZeroU8};
 
-/// Encodes one track into the file at `path`. Returns the file's size.
-pub fn encode_to_file(track: &PcmTrack, codec: AudioCodec, vorbis_quality: f32, serial: i32, path: &Path) -> Result<u64> {
+/// Encodes one track into the file at `path`. Returns the file's size. `loop_tags` adds
+/// LOOPSTART/LOOPLENGTH tags (MSU-1 tracks; CD tracks have no loop point).
+pub fn encode_to_file(
+    track: &PcmTrack,
+    codec: AudioCodec,
+    vorbis_quality: f32,
+    serial: i32,
+    path: &Path,
+    loop_tags: bool,
+) -> Result<u64> {
     let file = File::create(path).with_context(|| format!("can't create {}", path.display()))?;
     let mut out = BufWriter::new(file);
     match codec {
         AudioCodec::Pcm => out.write_all(&track.to_pcm_file())?,
-        AudioCodec::Flac => encode_flac(track, &mut out)?,
-        AudioCodec::Vorbis => out.write_all(&encode_vorbis(track, vorbis_quality, serial)?)?,
+        AudioCodec::Flac => encode_flac(track, &mut out, loop_tags)?,
+        AudioCodec::Vorbis => out.write_all(&encode_vorbis(track, vorbis_quality, serial, loop_tags)?)?,
     }
     let file = out.into_inner().map_err(|e| e.into_error())?;
     Ok(file.metadata()?.len())
@@ -27,10 +35,10 @@ pub fn encode(track: &PcmTrack, codec: AudioCodec, vorbis_quality: f32, serial: 
         AudioCodec::Pcm => Ok(track.to_pcm_file()),
         AudioCodec::Flac => {
             let mut out = Cursor::new(Vec::new());
-            encode_flac(track, &mut out)?;
+            encode_flac(track, &mut out, true)?;
             Ok(out.into_inner())
         }
-        AudioCodec::Vorbis => encode_vorbis(track, vorbis_quality, serial),
+        AudioCodec::Vorbis => encode_vorbis(track, vorbis_quality, serial, true),
     }
 }
 
@@ -40,7 +48,7 @@ pub fn encode(track: &PcmTrack, codec: AudioCodec, vorbis_quality: f32, serial: 
 /// is written last, over space kept for it at the start.
 ///
 /// Layout: "fLaC", STREAMINFO block, VORBIS_COMMENT block (the loop tags), audio frames.
-fn encode_flac<W: Write + Seek>(track: &PcmTrack, out: &mut W) -> Result<()> {
+fn encode_flac<W: Write + Seek>(track: &PcmTrack, out: &mut W, loop_tags: bool) -> Result<()> {
     use flacenc::component::{BitRepr, StreamInfo};
     use flacenc::error::Verify;
     use flacenc::source::{Context, Fill, FrameBuf};
@@ -52,7 +60,7 @@ fn encode_flac<W: Write + Seek>(track: &PcmTrack, out: &mut W) -> Result<()> {
         .map_err(|e| anyhow!("FLAC encoder config error: {e:?}"))?;
     let block = config.block_size;
     let channels = CHANNELS as usize;
-    let tags = flac_tag_block(track);
+    let tags = flac_tag_block(track, loop_tags);
     let header_len = 4 + 4 + STREAMINFO_LEN as usize + tags.len();
 
     let start = out.stream_position()?;
@@ -103,16 +111,16 @@ fn encode_flac<W: Write + Seek>(track: &PcmTrack, out: &mut W) -> Result<()> {
 /// The same informational loop tags the Vorbis tracks carry (SPEC.md §4.4), so a FLAC
 /// track taken out of a pack loops in ordinary players too. The emulator ignores them:
 /// it loops from the manifest.
-fn loop_tags(track: &PcmTrack) -> [(&'static str, String); 2] {
+fn loop_tags_for(track: &PcmTrack) -> [(&'static str, String); 2] {
     [
         ("LOOPSTART", track.loop_start.to_string()),
         ("LOOPLENGTH", (track.frames() - track.loop_start).to_string()),
     ]
 }
 
-/// A complete VORBIS_COMMENT metadata block (FLAC's tag block) holding the loop tags,
-/// marked as the last metadata block.
-fn flac_tag_block(track: &PcmTrack) -> Vec<u8> {
+/// A complete VORBIS_COMMENT metadata block (FLAC's tag block) holding the loop tags
+/// (or none), marked as the last metadata block.
+fn flac_tag_block(track: &PcmTrack, loop_tags: bool) -> Vec<u8> {
     const VORBIS_COMMENT: u8 = 4;
     const LAST: u8 = 0x80;
     // Vorbis comment layout: little-endian lengths, unlike the rest of FLAC.
@@ -120,7 +128,7 @@ fn flac_tag_block(track: &PcmTrack) -> Vec<u8> {
     let vendor = format!("beehive {}", env!("CARGO_PKG_VERSION"));
     body.extend_from_slice(&(vendor.len() as u32).to_le_bytes());
     body.extend_from_slice(vendor.as_bytes());
-    let tags = loop_tags(track);
+    let tags = if loop_tags { loop_tags_for(track).to_vec() } else { Vec::new() };
     body.extend_from_slice(&(tags.len() as u32).to_le_bytes());
     for (key, value) in &tags {
         let comment = format!("{key}={value}");
@@ -133,7 +141,7 @@ fn flac_tag_block(track: &PcmTrack) -> Vec<u8> {
     block
 }
 
-fn encode_vorbis(track: &PcmTrack, quality: f32, serial: i32) -> Result<Vec<u8>> {
+fn encode_vorbis(track: &PcmTrack, quality: f32, serial: i32, loop_tags: bool) -> Result<Vec<u8>> {
     use vorbis_rs::{VorbisBitrateManagementStrategy, VorbisEncoderBuilder};
 
     let mut builder = VorbisEncoderBuilder::new_with_serial(
@@ -146,8 +154,10 @@ fn encode_vorbis(track: &PcmTrack, quality: f32, serial: i32) -> Result<Vec<u8>>
         target_quality: quality,
     });
     // Informational loop tags (SPEC.md §4.4) so the file loops in ordinary players too.
-    for (key, value) in loop_tags(track) {
-        builder.comment_tag(key, value)?;
+    if loop_tags {
+        for (key, value) in loop_tags_for(track) {
+            builder.comment_tag(key, value)?;
+        }
     }
     let mut encoder = builder.build()?;
 
@@ -253,7 +263,7 @@ mod tests {
         stream.write(&mut sink).unwrap();
         let theirs = sink.as_slice();
 
-        let our_audio = &ours[42 + flac_tag_block(&track).len()..];
+        let our_audio = &ours[42 + flac_tag_block(&track, true).len()..];
         assert_eq!(our_audio, &theirs[42..], "audio frames are identical");
         // STREAMINFO matches except the minimum block size, which flacenc gets wrong.
         assert_eq!(&ours[12..42], &theirs[12..42]);

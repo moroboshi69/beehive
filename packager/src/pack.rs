@@ -25,14 +25,14 @@ pub enum Preset {
 }
 
 impl Preset {
-    fn codec(self) -> AudioCodec {
+    pub(crate) fn codec(self) -> AudioCodec {
         match self {
             Preset::Handheld | Preset::Balanced => AudioCodec::Vorbis,
             Preset::Archival => AudioCodec::Flac,
         }
     }
 
-    fn vorbis_quality(self) -> f32 {
+    pub(crate) fn vorbis_quality(self) -> f32 {
         match self {
             Preset::Handheld => 0.4,
             _ => 0.6,
@@ -50,6 +50,7 @@ pub struct PackOptions {
     pub title: Option<String>,
 }
 
+#[derive(Debug)]
 pub struct PackReport {
     pub output: PathBuf,
     pub original_bytes: u64,
@@ -98,10 +99,10 @@ struct EncodedTrack {
 /// Where encoded tracks wait until the pack is written: a folder next to the output
 /// (`Game.hive.tracks`), so a big archival pack doesn't have to fit in memory. It goes
 /// away when this is dropped, whether packing worked, failed or was cancelled.
-struct TrackDir(PathBuf);
+pub(crate) struct TrackDir(pub(crate) PathBuf);
 
 impl TrackDir {
-    fn create(output: &Path) -> Result<Self> {
+    pub(crate) fn create(output: &Path) -> Result<Self> {
         let dir = track_dir(output);
         let _ = std::fs::remove_dir_all(&dir); // left over from a crash
         std::fs::create_dir_all(&dir).with_context(|| format!("can't create {}", dir.display()))?;
@@ -145,7 +146,8 @@ pub fn pack(input: &Path, output: &Path, opts: &PackOptions) -> Result<PackRepor
     pack_with(input, output, opts, &print, &AtomicBool::new(false))
 }
 
-/// Packs one game, given as an `.msu` file or a folder holding one game, reporting what
+/// Packs one game, given as an `.msu` file, a Mega Drive ROM or `.chd` (MSU-MD), or a
+/// folder holding one game, reporting what
 /// it's doing to `progress` (called from several threads) and stopping with
 /// [`Cancelled`] soon after `cancel` is set. On cancel or any error before the pack is
 /// written, no output file is left behind.
@@ -156,8 +158,7 @@ pub fn pack_with(
     progress: &(dyn Fn(Progress) + Sync),
     cancel: &AtomicBool,
 ) -> Result<PackReport> {
-    let folder = MsuFolder::open(input)?;
-    pack_game(&folder, output, opts, progress, cancel)
+    crate::game::Game::open(input)?.pack(output, opts, progress, cancel)
 }
 
 /// Like [`pack_with`], for a game already found (e.g. by [`crate::msu::find_games`]).
@@ -180,7 +181,7 @@ pub fn pack_game(
 }
 
 #[derive(Debug)]
-struct VerifyFailed;
+pub(crate) struct VerifyFailed;
 
 impl std::fmt::Display for VerifyFailed {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -190,7 +191,7 @@ impl std::fmt::Display for VerifyFailed {
 
 impl std::error::Error for VerifyFailed {}
 
-fn check(cancel: &AtomicBool) -> Result<()> {
+pub(crate) fn check(cancel: &AtomicBool) -> Result<()> {
     if cancel.load(Ordering::Relaxed) { Err(Cancelled.into()) } else { Ok(()) }
 }
 
@@ -265,7 +266,7 @@ fn pack_inner(
                 track.loop_start = 0;
             }
             let file = tracks_dir.0.join(format!("{number}.{}", track_codec.extension()));
-            let len = audio::encode_to_file(&track, track_codec, quality, *number as i32, &file)
+            let len = audio::encode_to_file(&track, track_codec, quality, *number as i32, &file, true)
                 .with_context(|| format!("encoding track {number}"))?;
             let source_len = std::fs::metadata(path)?.len();
             let audio_sha1 = Some(audio_sha1(track.samples.iter().copied()));
@@ -301,8 +302,10 @@ fn pack_inner(
         version: FORMAT_VERSION,
         title: opts.title.clone().or_else(|| Some(folder.base_name.clone())),
         created_by: Some(format!("beehive {}", env!("CARGO_PKG_VERSION"))),
+        system: System::Snes,
         rom: rom_entry,
         data: data_entry,
+        disc: None,
         tracks: encoded.iter().map(|t| t.entry.clone()).collect(),
     };
     manifest.validate()?;
@@ -371,7 +374,7 @@ fn pack_inner(
     })
 }
 
-fn hash_file(path: &Path) -> Result<(u64, String)> {
+pub(crate) fn hash_file(path: &Path) -> Result<(u64, String)> {
     let mut f = BufReader::new(File::open(path).with_context(|| format!("can't open {}", path.display()))?);
     let mut h = Sha1::new();
     let mut buf = vec![0u8; 1 << 20];

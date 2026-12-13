@@ -48,6 +48,15 @@ pub fn verify(path: &Path) -> Result<Manifest> {
         verify_data(&read_entry(&mut zip, &data.path)?, data)?;
     }
 
+    if let Some(disc) = &manifest.disc {
+        let data = read_entry(&mut zip, &disc.data.path)?;
+        if data.len() as u64 != disc.data.sectors * u64::from(disc.data.sector_size)
+            || hex::encode(Sha1::digest(&data)) != disc.data.sha1
+        {
+            bail!("the disc's data track doesn't match the manifest");
+        }
+    }
+
     for t in &manifest.tracks {
         let bytes = read_entry(&mut zip, &t.path)?;
         let info = audio::decode_check(&bytes, t.codec).with_context(|| format!("track {}", t.number))?;

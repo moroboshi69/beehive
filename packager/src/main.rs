@@ -4,7 +4,7 @@ use beehive::pack::{human, pack, PackOptions, Preset};
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
 
-/// Pack MSU-1 games into single compressed .hive files.
+/// Pack MSU-1 (SNES) and MSU-MD (Mega Drive) games into single compressed .hive files.
 #[derive(Parser)]
 #[command(version)]
 struct Cli {
@@ -14,9 +14,9 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Pack an MSU-1 game folder (ROM + .msu + -N.pcm files) into a .hive file
+    /// Pack a game into a .hive file: MSU-1 (ROM + .msu + -N.pcm) or MSU-MD (.md + .chd)
     Pack {
-        /// A game's .msu file, or a folder holding one game
+        /// A game's .msu, .md or .chd file, or a folder holding one game
         input: PathBuf,
         /// Output file (default: <name>.hive next to the game's folder)
         #[arg(short, long)]
@@ -51,11 +51,11 @@ fn main() -> Result<()> {
             let output = match output {
                 Some(o) => o,
                 None => {
-                    let folder = beehive::msu::MsuFolder::open(&input)?;
+                    let game = beehive::game::Game::open(&input)?;
                     let game_dir = if input.is_file() { input.parent().unwrap_or(&input) } else { &input };
                     let game_dir = if game_dir.as_os_str().is_empty() { std::path::Path::new(".") } else { game_dir };
                     let parent = game_dir.canonicalize()?.parent().map(PathBuf::from).unwrap_or_default();
-                    parent.join(format!("{}.hive", folder.base_name))
+                    parent.join(format!("{}.hive", game.name()))
                 }
             };
             let report = pack(&input, &output, &PackOptions { preset, audio, data, zstd_level, title })?;
@@ -76,7 +76,17 @@ fn main() -> Result<()> {
             let (_, m) = beehive::verify::open(&file)?;
             println!("Title:   {}", m.title.as_deref().unwrap_or("-"));
             println!("Made by: {}", m.created_by.as_deref().unwrap_or("-"));
+            println!("System:  {}", if m.system.is_snes() { "SNES (MSU-1)" } else { "Mega Drive (MSU-MD)" });
             println!("ROM:     {} (sha1 {})", m.rom.path, m.rom.sha1);
+            if let Some(d) = &m.disc {
+                println!(
+                    "Disc:    {} tracks, {:.1} min; data track {} sectors of {} bytes",
+                    d.toc.len(),
+                    d.end as f64 / 75.0 / 60.0,
+                    d.data.sectors,
+                    d.data.sector_size
+                );
+            }
             match &m.data {
                 Some(d) => println!("Data:    {} ({}, {:?})", d.path, human(d.size), d.codec),
                 None => println!("Data:    none"),
