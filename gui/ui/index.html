@@ -60,6 +60,14 @@
         </div>
         <div class="row gap">
           <input type="search" id="library-filter" placeholder="Search" title="Search the library (⌘F)" aria-label="Search the library">
+          <select id="library-show" class="select" aria-label="Which games to show">
+            <option value="all">All games</option>
+            <option value="recent">Added in the last week</option>
+            <option value="multi">Multi-disc games</option>
+            <option value="damaged">Damaged files</option>
+            <option value="unchecked">Not checked yet</option>
+            <option value="noart">Without box art</option>
+          </select>
           <select id="library-sort" class="select" aria-label="Sort the library">
             <option value="system">By system</option>
             <option value="name">By name</option>
@@ -147,6 +155,14 @@
             <div class="quality-ticks" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
             <div class="quality-ends" aria-hidden="true"><span>Smaller files</span><span>Better sound</span></div>
             <p class="quality-codecs muted small">Music is compressed with Ogg Vorbis, or FLAC for Lossless.</p>
+            <div class="hear hidden" id="hear">
+              <span class="muted small" id="hear-game"></span>
+              <div class="hear-buttons">
+                <button class="small" id="hear-quality" title="About 20 seconds of this game's music at this quality">▶ This quality</button>
+                <button class="small" id="hear-original" title="The same music as it is now, to compare">▶ Original</button>
+              </div>
+            </div>
+            <button class="link small fit-btn" id="fit-size" title="Choose the best quality at which the selected games fit in a size you give">Fit to a size…</button>
           </div>
         </section>
         <section id="make-card" class="card make-card">
@@ -192,6 +208,10 @@
         <div class="setting">
           <div class="set-name"><b title="Every key that does something in Beehive.">Keyboard shortcuts</b></div>
           <button class="small" id="show-shortcuts">Show…</button>
+        </div>
+        <div class="setting">
+          <div class="set-name"><b title="The three things Beehive does, in three cards.">The tour</b></div>
+          <button class="small" id="show-tour">Show…</button>
         </div>
         <div class="setting">
           <div class="set-name"><b title="Light or dark.">Appearance</b><button class="info-i" data-short="Light or dark." data-long="Match the Mac follows the Mac's own Light or Dark setting."></button></div>
@@ -280,6 +300,10 @@
           <div class="set-name"><b title="A Mac notification when a run ends while Beehive is in the background.">Notify me when compressing finishes</b><button class="info-i" data-short="A Mac notification when a run ends while Beehive is in the background."></button></div>
           <input type="checkbox" id="set-notify">
         </label>
+        <div class="setting">
+          <div class="set-name"><b title="New games put in this folder are added to the queue and compressed with your defaults.">Watch a folder</b><button class="info-i" data-short="New games put in this folder are added to the queue and compressed with your defaults." data-long="Beehive looks in the folder every half minute while it's open.|A game is taken once its files have stopped changing, so a copy in progress isn't started early.|What's in the folder when you choose it is left alone: only games added afterwards are compressed."></button></div>
+          <span id="set-watch"></span>
+        </div>
       </section>
 
       <section class="card set-player">
@@ -390,6 +414,7 @@
 <script src="compress.js"></script>
 <script src="player.js"></script>
 <script src="library.js"></script>
+<script src="cards.js"></script>
 <script src="info.js"></script>
 <script src="settings.js"></script>
 <script src="main.js"></script>

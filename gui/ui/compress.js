@@ -189,6 +189,18 @@ function confirmRun() {
         }
         m.append(ul);
       }
+      // Room on each drive for what's going there, and the battery, checked meanwhile.
+      const checks = el("div", "run-checks");
+      m.append(checks);
+      const needs = games.filter((g) => destFor(g)).map((g) => ({ path: destFor(g), bytes: estimateOf(g) || 0 }));
+      invoke("run_checks", { needs }).then((c) => {
+        for (const s of c.short) {
+          const p = el("p", "warn-note");
+          p.append(`Not enough room: these need about ${bytes(s.need)}, and only ${bytes(s.free)} is free on the drive with `, pathChip(s.path, null), ". Compressing would stop when it fills up.");
+          checks.append(p);
+        }
+        if (c.battery != null) checks.append(el("p", "warn-note", `Your Mac is running on battery (${c.battery}%). A long run uses a lot of power: plug it in if you can.`));
+      }).catch(() => {});
       const row = el("div", "modal-actions");
       const cancel = el("button", null, "Cancel");
       cancel.addEventListener("click", () => { closeModal(); resolve(false); });
@@ -779,7 +791,124 @@ function renderProblems() {
   }
 }
 
+// ---------- hear it ----------
+
+// The game the Hear buttons play: the first selected waiting game with music.
+function hearGame() {
+  return state.queue.find((i) => i.selected && i.id !== null && !isChd(i) && i.status !== "done" && i.info.audioSeconds > 0)
+    || state.queue.find((i) => i.id !== null && !isChd(i) && i.info.audioSeconds > 0);
+}
+const hear = { ctx: null, src: null, which: null, busy: false };
+function hearStop() {
+  if (hear.src) { try { hear.src.stop(); } catch { /* ended */ } }
+  hear.src = null; hear.which = null;
+  renderHear();
+}
+async function hearPlay(which) {
+  if (hear.which === which) { hearStop(); return; }
+  hearStop();
+  const g = hearGame();
+  if (!g || hear.busy) return;
+  hear.busy = true; hear.which = which; renderHear();
+  try {
+    const data = await invoke("preview_sound", { id: g.id, preset: which === "quality" ? presetOf(g) : null });
+    if (hear.which !== which) return;
+    const f = new Float32Array(data instanceof ArrayBuffer ? data : new Uint8Array(data).buffer);
+    const n = f.length / 2;
+    hear.ctx = hear.ctx || new AudioContext({ sampleRate: 44100 });
+    const buf = hear.ctx.createBuffer(2, n, 44100);
+    buf.copyToChannel(f.subarray(0, n), 0);
+    buf.copyToChannel(f.subarray(n), 1);
+    const src = hear.ctx.createBufferSource();
+    src.buffer = buf;
+    src.connect(hear.ctx.destination);
+    src.onended = () => { if (hear.src === src) hearStop(); };
+    // The Music Player pauses meanwhile.
+    if (typeof player !== "undefined" && player.playing && typeof togglePlay === "function") togglePlay();
+    src.start();
+    hear.src = src;
+  } catch (e) {
+    toast(`Can't play a sample: ${e}`, true);
+    hear.which = null;
+  } finally {
+    hear.busy = false;
+    renderHear();
+  }
+}
+function renderHear() {
+  const g = hearGame();
+  $("hear").classList.toggle("hidden", !g);
+  if (!g) return;
+  $("hear-game").textContent = `Hear it, from ${g.info.name}:`;
+  const label = (w, text) => (hear.which === w ? (hear.busy ? "Preparing…" : "■ Stop") : `▶ ${text}`);
+  $("hear-quality").textContent = label("quality", STEPS.find((s) => s.id === presetOf(g))?.name || "This quality");
+  $("hear-original").textContent = label("original", "Original");
+}
+// ---------- fit to a size ----------
+
+// The best quality at which the selected games fit in a size: chosen for every game
+// without a quality of its own.
+function fitDialog() {
+  const games = toDo().length ? toDo() : state.queue.filter((i) => i.selected && i.id !== null);
+  if (!games.length) { toast("Add some games to the queue first."); return; }
+  const totalAt = (preset) => games.reduce((s, g) => s + (isChd(g) ? g.info.chdEstimate || 0 : estimate(g.info, g.preset || preset)), 0);
+  openModal((m) => {
+    m.append(el("h2", null, "Fit to a size"));
+    m.append(el("p", "muted", `The best quality at which the ${plural(games.length, "game")} fit, for each game without a quality of its own.`));
+    const row = el("p", "fit-row");
+    const input = el("input", "ft-input");
+    input.type = "number"; input.min = "0.1"; input.step = "0.1"; input.value = "4";
+    input.setAttribute("aria-label", "Size in GB");
+    row.append("Fit in ", input, " GB");
+    m.append(row);
+    const quick = el("div", "fit-quick");
+    m.append(quick);
+    const dest = destFor(games[0]);
+    if (dest) invoke("free_bytes", { path: dest }).then((free) => {
+      if (!free) return;
+      const b = el("button", "small", `The free space where they're saved (${bytes(free)})`);
+      b.addEventListener("click", () => { input.value = (free / 1e9 * 0.95).toFixed(1); show(); });
+      quick.append(b);
+    }).catch(() => {});
+    if (settings.deviceRoot) invoke("free_bytes", { path: settings.deviceRoot }).then((free) => {
+      if (!free) return;
+      const b = el("button", "small", `The free space on your device's card (${bytes(free)})`);
+      b.addEventListener("click", () => { input.value = (free / 1e9 * 0.95).toFixed(1); show(); });
+      quick.append(b);
+    }).catch(() => {});
+    const out = el("p", "fit-out");
+    m.append(out);
+    let pick = null;
+    const show = () => {
+      const want = Number(input.value) * 1e9;
+      pick = [...STEPS].reverse().find((s) => totalAt(s.id) <= want) || null;
+      if (!want) { out.textContent = ""; pick = null; }
+      else if (pick) out.textContent = `${pick.name}: about ${bytes(totalAt(pick.id))} in all.`;
+      else out.textContent = `Even at ${STEPS[0].name} they'd need about ${bytes(totalAt(STEPS[0].id))}. Choose fewer games, or a bigger size.`;
+      use.disabled = !pick;
+    };
+    input.addEventListener("input", show);
+    const actions = el("div", "modal-actions");
+    const cancel = el("button", null, "Cancel");
+    cancel.addEventListener("click", closeModal);
+    const use = el("button", "primary", "Use this quality");
+    use.addEventListener("click", () => {
+      state.preset = pick.id; save("preset", state.preset); state.summary = null;
+      closeModal(); renderCompress();
+      toast(`Quality set to ${pick.name}`);
+    });
+    actions.append(cancel, use);
+    m.append(actions);
+    show();
+  });
+}
+$("fit-size").addEventListener("click", fitDialog);
+
+$("hear-quality").addEventListener("click", () => hearPlay("quality"));
+$("hear-original").addEventListener("click", () => hearPlay("original"));
+
 function renderQuality() {
+  renderHear();
   $("make-hive").checked = state.format !== "chd";
   $("make-chd").checked = state.format === "chd";
   const i = Math.max(0, STEPS.findIndex((s) => s.id === state.preset));
@@ -879,7 +1008,24 @@ function stepText(p, chd) {
   }
 }
 
+// For the Close Beehive? question: how far the run is.
+function runDetail() {
+  const run = state.run;
+  if (!run) return "";
+  const doneCount = run.packed + run.failed + run.skipped;
+  const total = doneCount + toDo().length + state.queue.filter((i) => i.status === "packing").length;
+  const now = state.queue.filter((i) => i.status === "packing").map((i) => i.info.name);
+  return `${doneCount} of ${total} games done${now.length ? ` · ${now.join(", ")} in progress` : ""}`;
+}
+
 // The footer while compressing: which game, how far, and the run's total so far.
+function timeLeft(s) {
+  if (s < 60) return "less than a minute left";
+  const m = Math.round(s / 60);
+  if (m < 60) return `about ${m} min left`;
+  return `about ${Math.floor(m / 60)} h ${m % 60 ? `${m % 60} min ` : ""}left`;
+}
+
 function updateRunText() {
   const items = state.queue.filter((i) => i.status === "packing");
   const run = state.run;
@@ -888,15 +1034,20 @@ function updateRunText() {
   const total = doneCount + left + items.length;
   const frac = items.reduce((s2, i) => s2 + i.frac, 0);
   $("overall-fill").style.width = `${Math.round(((doneCount + frac) / Math.max(total, 1)) * 100)}%`;
-  bee.progress((doneCount + frac) / Math.max(total, 1));
-  if (!items.length) { $("footer-text").textContent = "Compressing…"; return; }
+  const p = (doneCount + frac) / Math.max(total, 1);
+  bee.progress(p);
+  // Time left, from how fast this run has gone so far (once there's enough to go by).
+  const secs = (Date.now() - run.started) / 1000;
+  const eta = p > 0.03 && secs > 20 ? timeLeft((secs * (1 - p)) / p) : "";
+  const tail = eta ? ` · ${eta}` : "";
+  if (!items.length) { $("footer-text").textContent = `Compressing…${tail}`; return; }
   if (items.length === 1) {
     const item = items[0];
     const step = item.text ? `: ${item.text.toLowerCase()}` : "";
-    $("footer-text").textContent = `Compressing ${doneCount + 1} of ${total} · ${item.info.name}${step}`;
+    $("footer-text").textContent = `Compressing ${doneCount + 1} of ${total}${tail} · ${item.info.name}${step}`;
     return;
   }
-  $("footer-text").textContent = `Compressing ${items.length} at once, ${doneCount} of ${total} done · ${items.map((i) => i.info.name).join(", ")}`;
+  $("footer-text").textContent = `Compressing ${items.length} at once, ${doneCount} of ${total} done${tail} · ${items.map((i) => i.info.name).join(", ")}`;
 }
 
 T.event.listen("progress", ({ payload }) => {
@@ -1091,9 +1242,9 @@ async function finishSet(set) {
 
 // Compresses selected waiting games in queue order until none are left or Stop is
 // pressed. Games added meanwhile join the end and are compressed too.
-async function runQueue() {
+async function runQueue(auto = false) {
   if (state.running || !toDo().length) return;
-  if (!await confirmRun()) return;
+  if (!auto && !await confirmRun()) return;
   if (state.running) return;
   state.running = true;
   state.cancelling = false;
@@ -1105,6 +1256,7 @@ async function runQueue() {
   // Measuring would slow compressing down; and the computer shouldn't sleep meanwhile.
   invoke("cancel_measure");
   invoke("keep_awake", { on: true }).catch(() => {});
+  setBusy("compress", true);
   renderCompress();
   bee.start();
   // A few workers, each taking the next selected game until none are left or Stop is
@@ -1135,6 +1287,7 @@ async function runQueue() {
   if (run.stopped || !run.packed) bee.stop(); else bee.finish();
   run.seconds = (Date.now() - run.started) / 1000;
   state.running = false;
+  setBusy("compress", false);
   state.cancelling = false;
   if (run.rows.length) {
     state.lastRun = run;
@@ -1209,6 +1362,28 @@ function showRunSummary(run) {
     scroll.append(table);
     m.append(scroll);
     const row = el("div", "modal-actions");
+    // Every new .hive's music in a playlist of its own.
+    const hives = run.rows.filter((r) => r.status === "done" && r.format !== "chd" && r.output);
+    if (hives.length) {
+      const pl = el("button", null, "Make a playlist of the new soundtracks");
+      pl.addEventListener("click", async () => {
+        pl.disabled = true;
+        const items = [];
+        for (const r of hives) {
+          const info = await hiveInfo(r.output);
+          if (info) items.push(...info.tracks.map((t) => trackItem(info, t)));
+        }
+        const name = `New soundtracks ${new Date().toLocaleDateString()}`;
+        const p = { id: `p${Date.now().toString(36)}`, name, items: [] };
+        lib.playlists.push(p);
+        savePlaylists();
+        addToPlaylist(p.id, items);
+        renderPlayerNav();
+        closeModal();
+        toast(`Made “${name}”: ${plural(items.length, "track")}`, false, 5000, { label: "Play it", run: () => { showView("player"); play(p.items, 0, { kind: "playlist", id: p.id }); } });
+      });
+      row.append(pl);
+    }
     const close = el("button", "primary", "Close");
     close.addEventListener("click", closeModal);
     row.append(close);
@@ -1323,3 +1498,50 @@ function setSideWidth(w, keep = true) {
 })();
 
 restoreQueue();
+lookForLeftovers();
+
+// ---------- watch a folder ----------
+
+// New games put in the watched folder (Settings) are added and compressed with the
+// defaults, once their files stop changing. What was there when it was chosen is left.
+const watchPending = new Map(); // path → "size:time" last seen
+async function watchTick() {
+  const dir = settings.watchFolder;
+  if (!dir) return;
+  let list;
+  try { list = await invoke("watch_scan", { path: dir }); } catch { return; }
+  if (settings.watchFolder !== dir) return;
+  let seen = settings.watchSeen;
+  if (!Array.isArray(seen)) { saveSetting("watchSeen", list.map(([p]) => p)); return; }
+  seen = new Set(seen);
+  const ready = [];
+  for (const [p, size, time] of list) {
+    if (seen.has(p)) continue;
+    const stamp = `${size}:${time}`;
+    if (watchPending.get(p) === stamp && Date.now() / 1000 - time > 20) { ready.push(p); watchPending.delete(p); }
+    else watchPending.set(p, stamp);
+  }
+  if (!ready.length) return;
+  for (const p of ready) seen.add(p);
+  saveSetting("watchSeen", [...seen]);
+  toast(`New in ${baseName(dir)}: ${ready.map(baseName).join(", ")}. Adding to the queue…`, false, 4000);
+  await addPaths(ready);
+  if (!state.running && toDo().length) runQueue(true);
+}
+setInterval(watchTick, 30_000);
+setTimeout(watchTick, 5_000);
+
+// Files a run that was cut short (Beehive closed, or the Mac turned off) left behind:
+// offered for the Trash once, at start.
+async function lookForLeftovers() {
+  const dirs = [settings.dest, ...Object.values(settings.systemDest || {})].filter(Boolean);
+  let found = [];
+  try { found = await invoke("find_leftovers", { dirs }); } catch { return; }
+  if (!found.length) return;
+  toast(`Found ${plural(found.length, "unfinished file")} from a run that didn't finish (${found.map(baseName).slice(0, 3).join(", ")}${found.length > 3 ? "…" : ""})`, false, 0, {
+    label: "Move to Trash",
+    run: async () => {
+      try { const n = await invoke("trash_leftovers", { paths: found }); toast(`Moved ${plural(n, "unfinished file")} to the Trash`); } catch (e) { toast(String(e), true); }
+    },
+  });
+}

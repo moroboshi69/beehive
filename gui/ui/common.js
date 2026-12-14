@@ -53,6 +53,11 @@ const settings = {
   afterGame: saved("afterGame", "stop"), // stop | next
   // Discs named "(Disc 1)", "(Disc 2)" with no .m3u are one game's discs, given a new .m3u.
   groupDiscs: saved("groupDiscs", true),
+  watchFolder: saved("watchFolder", ""),
+  libraryShow: saved("libraryShow", "all"),
+  cards: saved("cards", {}),
+  tourDone: saved("tourDone", false),
+  watchSeen: saved("watchSeen", null),
   deviceExisting: saved("deviceExisting", "ask"), // ask | skip | overwrite
 };
 // Light, dark, or the Mac's own choice (style.css keys its colours off data-theme).
@@ -125,6 +130,79 @@ let toastTimer = null;
 let toastAction = null;
 // A message at the bottom. Errors (`bad`) stay until closed, with Copy details, so they
 // can't be missed and are easy to pass on.
+// ---------- cards ----------
+
+// Each handheld card Beehive has been told about (by its volume's UUID): its name, roms
+// folder, each system's folder there and its system. Find folders fills it in, so the
+// next time that card is used its own folders are used.
+async function cardOf(path) {
+  if (!path) return null;
+  try { return await invoke("card_id", { path }); } catch { return null; }
+}
+async function rememberCard(root, folders, os) {
+  const c = await cardOf(root);
+  if (!c) return;
+  saveSetting("cards", { ...(settings.cards || {}), [c.id]: { name: c.volume, root, folders, os: os || null, mount: c.mount } });
+}
+// The folders to use on the card `root` is on: its own, if it's a card Beehive knows.
+async function foldersFor(root) {
+  const c = await cardOf(root);
+  const known = c && (settings.cards || {})[c.id];
+  return { card: c, known, folders: known ? { ...settings.deviceFolders, ...known.folders } : settings.deviceFolders };
+}
+// A card to work on: the device folder from Settings if it's there, else a known card
+// that's plugged in, else none.
+async function connectedRoot() {
+  if (settings.deviceRoot && await invoke("dir_exists", { path: settings.deviceRoot }).catch(() => false)) return settings.deviceRoot;
+  for (const k of Object.values(settings.cards || {})) {
+    if (k.root && await invoke("dir_exists", { path: k.root }).catch(() => false)) return k.root;
+  }
+  return settings.deviceRoot || "";
+}
+
+// ---------- closing while busy ----------
+
+// What's under way that closing would cut short: "compress" and "send". Rust asks the
+// window ("quit-requested") before closing or quitting while any is.
+const busyWith = new Set();
+let quitWhenDone = false;
+let quitAsking = false;
+function setBusy(kind, on) {
+  if (on) busyWith.add(kind); else busyWith.delete(kind);
+  invoke("set_busy", { on: busyWith.size > 0 }).catch(() => {});
+  // "Close when done" or "Stop and close": quit once everything has finished (after the
+  // queue is saved).
+  if (!busyWith.size && quitWhenDone) setTimeout(() => invoke("quit_now"), 800);
+}
+async function askBeforeQuit() {
+  if (quitAsking || !busyWith.size) { if (!busyWith.size) invoke("quit_now"); return; }
+  quitAsking = true;
+  const compressing = busyWith.has("compress"), sending = busyWith.has("send");
+  const what = compressing && sending ? "compressing games and copying games to your device"
+    : compressing ? "compressing games" : "copying games to your device";
+  const detail = compressing && typeof runDetail === "function" ? `\n\n${runDetail()}` : "";
+  const keep = compressing ? "Keep compressing" : "Keep copying";
+  const later = "Close when done", now = "Stop and close";
+  try {
+    const r = await T.dialog.message(
+      `Beehive is still ${what}.${detail}\n\n“${now}” stops now: the game being ${compressing ? "compressed" : "copied"} is not finished and its unfinished file is removed. Finished games are kept${compressing ? ", and games still waiting stay in the queue for next time" : ""}.`,
+      // Return keeps going and Esc closes later, so neither key loses work.
+      { title: "Close Beehive?", kind: "warning", buttons: { yes: keep, no: now, cancel: later } });
+    if (r === later || r === "Cancel") {
+      quitWhenDone = true;
+      toast("Beehive will close when this finishes", false, 0, { label: "Don't close", run: () => { quitWhenDone = false; } });
+    } else if (r === now || r === "No") {
+      quitWhenDone = true;
+      if (compressing) { state.cancelling = true; invoke("cancel_pack"); }
+      if (sending) invoke("cancel_send");
+      toast("Stopping, then closing…", false, 0);
+    }
+  } finally {
+    quitAsking = false;
+  }
+}
+T.event.listen("quit-requested", askBeforeQuit);
+
 function toast(text, bad = false, ms = 5000, action = null) {
   const t = $("toast");
   t.replaceChildren(rich(text));

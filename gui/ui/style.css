@@ -288,7 +288,7 @@ table { border-collapse: collapse; width: 100%; }
 /* Settings: sections side by side, two to a row when the window is wide enough (one
    when it isn't); the Folders table takes a whole row. */
 .settings {
-  display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px; align-items: start; max-width: 1100px;
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px; align-items: stretch; max-width: 1100px;
   grid-template-areas: "title title" "general library" "general updates" "folders folders" "compress player" "about about";
 }
 .settings > .page-title { grid-area: title; }
@@ -303,7 +303,8 @@ table { border-collapse: collapse; width: 100%; }
 @media (max-width: 700px) {
   .settings { grid-template-columns: minmax(0, 1fr); grid-template-areas: "title" "general" "library" "updates" "folders" "compress" "player" "about"; }
 }
-.settings > .card { margin: 0; min-width: 0; }
+/* Every pane fills its row, so panes side by side end level, with no gap under one. */
+.settings > .card { margin: 0; min-width: 0; align-self: stretch; }
 .folder-table { display: grid; grid-template-columns: max-content minmax(0, 1fr) minmax(0, 1fr); gap: 6px 18px; align-items: center; margin: 6px 0 4px; }
 .ft-rows { display: contents; }
 .ft-head { font-size: 12px; font-weight: 600; color: var(--muted); display: flex; align-items: center; gap: 4px; }
@@ -761,3 +762,19 @@ kbd { display: inline-block; min-width: 1.5em; padding: 0 5px; border-radius: 5p
 .game.in-set > div:nth-child(3) { padding-left: 14px; border-left: 2px solid var(--accent); }
 .find-table { grid-template-columns: max-content minmax(0, 220px) minmax(0, 1fr); }
 .find-table .select { width: 100%; }
+.warn-note { margin: 8px 0 0; padding: 8px 10px; border-radius: 8px; background: color-mix(in srgb, #e8a33a 14%, transparent); border: 1px solid color-mix(in srgb, #e8a33a 40%, transparent); font-size: 12.5px; line-height: 1.45; }
+.hear { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line, rgba(127,127,127,.2)); display: flex; flex-direction: column; gap: 6px; }
+.hear-buttons { display: flex; gap: 6px; }
+.hear-buttons button { flex: 1; }
+.fit-btn { margin-top: 8px; align-self: flex-start; }
+.fit-row input { width: 90px; margin: 0 6px; }
+.fit-quick { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
+.fit-out { font-weight: 600; min-height: 1.4em; }
+.health-table { grid-template-columns: max-content repeat(3, max-content); column-gap: 24px; margin-bottom: 14px; }
+.health-list { display: flex; flex-direction: column; gap: 6px; }
+.health-line { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 10px; border-radius: 8px; background: color-mix(in srgb, currentColor 5%, transparent); }
+.health-line.bad span { color: var(--bad, #e5534b); }
+.modal.tour { max-width: 460px; }
+.tour-dots { display: flex; gap: 6px; justify-content: center; margin: 6px 0 2px; }
+.tour-dots i { width: 7px; height: 7px; border-radius: 50%; background: color-mix(in srgb, currentColor 25%, transparent); }
+.tour-dots i.on { background: var(--accent, #f6b40f); }

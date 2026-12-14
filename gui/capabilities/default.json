@@ -23,6 +23,7 @@
     "updater:default",
     "process:allow-restart",
     "notification:default",
-    "core:window:allow-set-badge-count"
+    "core:window:allow-set-badge-count",
+    "drag:default"
   ]
 }

@@ -48,5 +48,7 @@ T.event.listen("opened", takeOpened);
   renderTransport();
   renderCompress();
   await takeOpened();
+  // The first time Beehive opens: what it does, in three cards.
+  if (!settings.tourDone) setTimeout(tour, 600);
   if (settings.autoUpdate) setTimeout(() => checkForUpdates(true), 3000);
 })();

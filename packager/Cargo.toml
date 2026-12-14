@@ -1,6 +1,6 @@
 [package]
 name = "beehive"
-version = "0.2.12"
+version = "0.2.17"
 edition = "2024"
 authors = ["Sean B. Moore"]
 license = "MIT"

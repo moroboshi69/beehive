@@ -192,6 +192,60 @@ pub fn base_name(m: &Manifest, path: &Path) -> String {
     }
 }
 
+/// Packs an SNES MSU-1 `.hive` again at another quality, into `output`, keeping its
+/// title, name, tags and pictures. `work` is a scratch folder (emptied afterwards).
+/// (Disc packs can't be: that would need their CD image rebuilt.)
+pub fn recompress(
+    path: &Path,
+    output: &Path,
+    work: &Path,
+    opts: &crate::pack::PackOptions,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<()> {
+    let (mut zip, m) = verify::open(path)?;
+    if m.system != System::Snes {
+        bail!("only SNES MSU-1 packs can be compressed again for now (a disc pack would need its CD rebuilt)");
+    }
+    let mut pictures = Vec::new();
+    for (kind, f) in m.media.files() {
+        pictures.push(crate::media::Picture {
+            kind,
+            bytes: verify::read_entry(&mut zip, &f.path)?,
+            source: f.source.clone(),
+        });
+    }
+    drop(zip);
+    let _ = std::fs::remove_dir_all(work);
+    std::fs::create_dir_all(work)?;
+    let result = (|| {
+        let folder = extract(path, work, MusicAs::Pcm, &|_, _| {})?;
+        let game = crate::game::Game::open(&folder)?;
+        let opts = crate::pack::PackOptions {
+            preset: opts.preset,
+            audio: opts.audio,
+            data: opts.data,
+            zstd_level: opts.zstd_level,
+            title: opts.title.clone().or_else(|| m.title.clone()),
+        };
+        game.pack(output, &opts, &|_| {}, cancel)?;
+        if !pictures.is_empty() || m.media.name.is_some() || !m.media.tags.is_empty() {
+            crate::media::update_media(
+                output,
+                &crate::media::MediaChange {
+                    pictures,
+                    remove: Vec::new(),
+                    name: m.media.name.clone(),
+                    tags: Some(m.media.tags.clone()),
+                    source: m.media.source.clone(),
+                },
+            )?;
+        }
+        Ok(())
+    })();
+    let _ = std::fs::remove_dir_all(work);
+    result
+}
+
 /// What `extract` writes music as.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MusicAs {
@@ -383,6 +437,29 @@ mod tests {
 
     /// Extracting as .pcm gives back a game folder that packs again, with the same ROM,
     /// data and (for a lossless pack) the same audio.
+    #[test]
+    fn compressing_again_keeps_the_game() {
+        let dir = temp("recompress");
+        let hive = pack(&dir, Preset::Archival);
+        let before = manifest(&hive).unwrap();
+        let out = dir.join("small.hive");
+        let opts = PackOptions {
+            preset: Preset::Smallest,
+            audio: None,
+            data: DataCodec::ZstdSeekable,
+            zstd_level: 3,
+            title: None,
+        };
+        recompress(&hive, &out, &dir.join("work"), &opts, &AtomicBool::new(false)).unwrap();
+        let after = manifest(&out).unwrap();
+        assert_eq!(before.title, after.title);
+        assert_eq!(before.rom.as_ref().unwrap().sha1, after.rom.as_ref().unwrap().sha1);
+        assert_eq!(before.tracks.len(), after.tracks.len());
+        assert!(std::fs::metadata(&out).unwrap().len() < std::fs::metadata(&hive).unwrap().len());
+        assert!(!dir.join("work").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn extracting_gives_back_the_game() {
         let dir = temp("extract");

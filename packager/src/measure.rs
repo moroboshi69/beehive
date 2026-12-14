@@ -84,6 +84,24 @@ pub fn measure(game: &Game, cancel: &AtomicBool) -> Result<Measured> {
     Ok(Measured { audio_rates, data_ratio, sample_seconds: seconds })
 }
 
+/// About 20 seconds of a game's music (5 seconds from the middle of up to four tracks)
+/// as it sounds at `preset` once compressed (encoded, then decoded again), or as it is
+/// with None: interleaved stereo at 44.1 kHz. For the app's "hear it" buttons.
+pub fn preview(game: &Game, preset: Option<Preset>, cancel: &AtomicBool) -> Result<Vec<i16>> {
+    let check = || if cancel.load(Ordering::Relaxed) { Err(anyhow::Error::new(Cancelled)) } else { Ok(()) };
+    let samples = match game {
+        Game::Msu1(g) => msu_sample(g, &check)?,
+        Game::MsuMd(g) | Game::SegaCd(g) | Game::PceCd(g) => disc_sample(g, &check)?,
+        Game::ChdOnly(g) => anyhow::bail!("{} is only made into a .chd, so its music isn't recompressed", g.base_name),
+    };
+    anyhow::ensure!(!samples.is_empty(), "this game has no music");
+    let Some(p) = preset else { return Ok(samples) };
+    let track = PcmTrack { loop_start: 0, samples, stray_bytes: 0 };
+    let bytes = audio::encode(&track, p.codec(), p.vorbis_quality(), 1)?;
+    check()?;
+    crate::hive::decode(&bytes, p.codec())
+}
+
 /// Up to `PIECES` items spread through `n`: their indices.
 fn spread(n: usize) -> Vec<usize> {
     let k = n.min(PIECES);
@@ -239,5 +257,23 @@ mod tests {
         assert_eq!(s[7], (100 << 20) - SLICE_BYTES);
         assert_eq!(spread(2), vec![0, 1]);
         assert_eq!(spread(20).len(), 4);
+    }
+}
+
+#[cfg(test)]
+mod preview_tests {
+    use super::*;
+
+    /// The preview is the same music, about as long, once encoded and decoded again.
+    #[test]
+    fn preview_round_trips() {
+        let fx = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/test-segacd.chd");
+        let game = Game::open(&fx).unwrap();
+        let stop = AtomicBool::new(false);
+        let original = preview(&game, None, &stop).unwrap();
+        let small = preview(&game, Some(Preset::Smallest), &stop).unwrap();
+        assert!(!original.is_empty());
+        let (a, b) = (original.len() as f64, small.len() as f64);
+        assert!((a - b).abs() / a < 0.05, "{a} vs {b}");
     }
 }

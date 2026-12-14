@@ -1073,6 +1073,7 @@ function restoreResume() {
 
 let scrubbing = false;
 function renderTransport() {
+  mediaSession();
   const it = player.current();
   if (typeof markPlayingTracks === "function") markPlayingTracks(it);
   const loading = it && player.cursor && player.cursor.index === player.index && !player.segs.length && player.playing;
@@ -1116,11 +1117,33 @@ function refreshPlaying() {
   if (currentView === "player") renderPlayerContent();
 }
 
+// The keyboard's media keys and the Mac's Now Playing: the web view hands those to a page
+// that plays an <audio> element, so a silent one plays alongside the music (which is
+// Web Audio), and the Media Session says what's playing and takes the keys.
+const silence = (() => {
+  const a = new Audio("silence.wav");
+  a.loop = true;
+  a.preload = "auto";
+  return a;
+})();
+let sessionWired = false;
 function mediaSession() {
   const ms = navigator.mediaSession;
   const it = player.current();
+  if (player.playing) silence.play().catch(() => {}); else silence.pause();
   if (!ms || !it) return;
   try {
+    if (!sessionWired) {
+      sessionWired = true;
+      const on = (action, fn) => { try { ms.setActionHandler(action, fn); } catch { /* not this one */ } };
+      on("play", () => { if (!player.playing) togglePlay(); });
+      on("pause", () => { if (player.playing) togglePlay(); });
+      on("nexttrack", () => nextTrack());
+      on("previoustrack", () => prevTrack());
+      on("seekbackward", () => seek(position() - 10));
+      on("seekforward", () => seek(position() + 10));
+      on("seekto", (d) => { if (d && typeof d.seekTime === "number") seek(d.seekTime); });
+    }
     ms.metadata = new MediaMetadata({ title: trackName(it), album: it.title, artist: SYSTEMS[it.system] || "Beehive" });
     ms.playbackState = player.playing ? "playing" : "paused";
   } catch { /* not supported */ }

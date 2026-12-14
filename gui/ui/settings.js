@@ -80,6 +80,10 @@ function renderSettings() {
   $("set-parallel").value = String(settings.parallel);
   $("set-trash").checked = !!settings.trashOriginals;
   $("set-group-discs").checked = settings.groupDiscs !== false;
+  $("set-watch").replaceChildren(pathChip(settings.watchFolder || "", async () => {
+    const d = await chooseFolder("Watch this folder for new games", settings.watchFolder);
+    if (d) { saveSetting("watchFolder", d); saveSetting("watchSeen", null); renderSettings(); watchTick(); }
+  }, settings.watchFolder ? [{ label: "Stop watching", action: () => { saveSetting("watchFolder", ""); renderSettings(); } }] : []));
   const sc = $("shortcuts");
   if (!sc.children.length) {
     for (const [keys, what] of SHORTCUTS) {
@@ -287,6 +291,7 @@ async function surveyAndPropose(path, exact, then) {
       for (const [sys, v] of Object.entries(choice)) if (v) next[sys] = v;
       saveSetting("deviceFolders", next);
       saveSetting("deviceRoot", s.root);
+      rememberCard(s.root, next, s.os);
       closeModal();
       renderSettings();
       toast(`Send to Device now uses ${baseName(s.root) || s.root} and these folders`, false, 3500);
@@ -297,6 +302,39 @@ async function surveyAndPropose(path, exact, then) {
   });
 }
 $("find-device-folders").addEventListener("click", () => findDeviceFolders());
+
+// ---------- the tour ----------
+
+const TOUR = [
+  { title: "Compress", view: "compress", text: "Add MSU-1, MSU-MD, Sega CD and PC Engine CD games with **+**, or drop their folders on the window. Beehive packs each into one **.hive** file, a fraction of the size, at the music quality you choose. Disc games can be made into **.chd** files instead." },
+  { title: "Play", view: "player", text: "Every .hive's soundtrack plays in the **Music Player**: by game, or in playlists of your own. The **Library** lists every .hive and .chd in your folders, checks them, and finds their box art." },
+  { title: "Send", view: "library", text: "Plug in your handheld's card and choose **Send to Device** in the Library. **Find folders…** works out where each system's games go on the card, and Beehive remembers each card after that. The games play in the **Beehive emulator cores**." },
+];
+function tour(step = 0) {
+  const s = TOUR[step];
+  showView(s.view);
+  openModal((m) => {
+    m.classList.add("tour");
+    m.append(el("div", "tour-step muted small", `${step + 1} of ${TOUR.length}`));
+    m.append(el("h2", null, s.title));
+    const p = el("p");
+    p.append(rich(s.text));
+    m.append(p);
+    const dots = el("div", "tour-dots");
+    TOUR.forEach((_, i) => dots.append(el("i", i === step ? "on" : null)));
+    m.append(dots);
+    const row = el("div", "modal-actions");
+    const done = () => { saveSetting("tourDone", true); closeModal(); };
+    const skip = el("button", null, step === TOUR.length - 1 ? "Close" : "Skip");
+    skip.addEventListener("click", done);
+    row.append(skip);
+    if (step > 0) { const back = el("button", null, "Back"); back.addEventListener("click", () => tour(step - 1)); row.append(back); }
+    if (step < TOUR.length - 1) { const next = el("button", "primary", "Next"); next.addEventListener("click", () => tour(step + 1)); row.append(next); }
+    else { const go = el("button", "primary", "Start"); go.addEventListener("click", () => { done(); showView("compress"); }); row.append(go); }
+    m.append(row);
+  });
+}
+$("show-tour").addEventListener("click", () => tour());
 
 $("show-shortcuts").addEventListener("click", () => openModal((m) => {
   m.append(el("h2", null, "Keyboard shortcuts"));

@@ -68,9 +68,189 @@ function libraryOrder() {
   return (library.entries || []).slice().sort(s.cmp);
 }
 
+// ---------- dragging out ----------
+
+// A game dragged out of the Library is a real file drop: onto a card in Finder, say.
+// Several chosen games go together; a multi-disc game takes its hidden disc folder.
+let dragPicture = null;
+function dragImage() {
+  if (dragPicture) return dragPicture;
+  const c = document.createElement("canvas");
+  c.width = c.height = 64;
+  const x = c.getContext("2d");
+  x.fillStyle = "#f6b40f"; x.beginPath(); x.roundRect(4, 4, 56, 56, 12); x.fill();
+  x.fillStyle = "#2b1d0e"; x.font = "bold 15px -apple-system, sans-serif"; x.textAlign = "center"; x.fillText(".hive", 32, 38);
+  return (dragPicture = c.toDataURL("image/png"));
+}
+function dragFiles(g) {
+  const games = libSel.has(g.path) && libSel.size > 1 ? (library.entries || []).filter((e) => libSel.has(e.path)) : [g];
+  const files = [];
+  for (const e of games) {
+    files.push(e.path);
+    if (e.discs && e.discs.length) {
+      const folder = e.discs[0].replace(/[\\/][^\\/]*$/, "");
+      if (!files.includes(folder)) files.push(folder);
+    }
+  }
+  return files;
+}
+function dragOut(li, g) {
+  li.draggable = true;
+  li.addEventListener("dragstart", (e) => {
+    e.preventDefault();
+    const onEvent = new T.core.Channel();
+    invoke("plugin:drag|start_drag", { item: dragFiles(g), image: dragImage(), onEvent }).catch(() => {});
+  });
+}
+
+// The Show menu's collections.
+const COLLECTIONS = {
+  all: () => true,
+  recent: (e) => Date.now() / 1000 - (e.modified || 0) < 7 * 86400,
+  multi: (e) => e.discs && e.discs.length > 1,
+  damaged: (e) => { const c = checkState(e); return !!c && !c.ok; },
+  unchecked: (e) => !checkState(e),
+  noart: (e) => settings.boxArt && artFiles.has(artKey(e.system, e.title)) && !artFiles.get(artKey(e.system, e.title)),
+};
 function shownEntries() {
   const q = $("library-filter").value.trim().toLowerCase();
-  return libraryOrder().filter((e) => !q || e.title.toLowerCase().includes(q) || (SYSTEMS[e.system] || "").toLowerCase().includes(q));
+  const show = COLLECTIONS[settings.libraryShow] || COLLECTIONS.all;
+  return libraryOrder().filter((e) => show(e) && (!q || e.title.toLowerCase().includes(q) || (SYSTEMS[e.system] || "").toLowerCase().includes(q)));
+}
+$("library-show").value = settings.libraryShow || "all";
+$("library-show").addEventListener("change", (e) => { saveSetting("libraryShow", e.target.value); renderLibrary(); });
+function showCollection(id) { saveSetting("libraryShow", id); $("library-show").value = id; renderLibrary(); }
+
+// ---------- library health ----------
+
+// Library › ⋯ › Library health: space saved by system, damaged and unchecked files,
+// games without box art, and unfinished files left in the library folders.
+async function healthDialog() {
+  const entries = library.entries || [];
+  const leftovers = await invoke("find_leftovers", { dirs: settings.libraryFolders }).catch(() => []);
+  openModal((m) => {
+    m.classList.add("wide-modal");
+    m.append(el("h2", null, "Library health"));
+    const by = new Map();
+    for (const e of entries) {
+      const s = by.get(e.system) || { n: 0, bytes: 0, original: 0 };
+      s.n++; s.bytes += e.bytes; s.original += e.originalBytes || e.bytes;
+      by.set(e.system, s);
+    }
+    const t = el("div", "folder-table health-table");
+    t.append(el("div", "ft-head", "System"), el("div", "ft-head", "Games"), el("div", "ft-head", "Size"), el("div", "ft-head", "Saved"));
+    let all = { n: 0, bytes: 0, original: 0 };
+    for (const [sys, s] of [...by].sort((a, b) => (SYSTEMS[a[0]] || a[0]).localeCompare(SYSTEMS[b[0]] || b[0]))) {
+      const c = el("div"); c.append(valueChip(sys));
+      t.append(c, el("div", null, String(s.n)), el("div", null, bytes(s.bytes)), el("div", null, s.original > s.bytes ? `${bytes(s.original - s.bytes)} (${saving(s.original, s.bytes)})` : "—"));
+      all.n += s.n; all.bytes += s.bytes; all.original += s.original;
+    }
+    t.append(el("b", null, "All"), el("b", null, String(all.n)), el("b", null, bytes(all.bytes)), el("b", null, all.original > all.bytes ? `${bytes(all.original - all.bytes)} (${saving(all.original, all.bytes)})` : "—"));
+    m.append(t);
+    const list = el("div", "health-list");
+    const line = (text, label, run, bad = false) => {
+      const r = el("div", `health-line${bad ? " bad" : ""}`);
+      r.append(el("span", null, text));
+      if (label) { const b = el("button", "small", label); b.addEventListener("click", run); r.append(b); }
+      list.append(r);
+    };
+    const damaged = entries.filter(COLLECTIONS.damaged), unchecked = entries.filter(COLLECTIONS.unchecked);
+    line(damaged.length ? `✗ ${plural(damaged.length, "damaged file")}` : "✓ No damaged files found", damaged.length ? "Show them" : null, () => { closeModal(); showView("library"); showCollection("damaged"); }, damaged.length > 0);
+    line(unchecked.length ? `${plural(unchecked.length, "file")} not checked yet` : "✓ Every file checked", unchecked.length ? "Check them" : null, () => { closeModal(); checkAll(unchecked); });
+    if (settings.boxArt) {
+      const known = entries.filter((e) => artFiles.has(artKey(e.system, e.title)));
+      const none = known.filter((e) => !artFiles.get(artKey(e.system, e.title))).length;
+      const unknown = entries.length - known.length;
+      line(unknown ? `${plural(unknown, "game")} not looked up for box art yet${none ? `, ${none} without any` : ""}` : none ? `${plural(none, "game")} without box art` : "✓ Every game has box art",
+        unknown || none ? "Get box art for every game" : null, () => { closeModal(); batchArt(); });
+    }
+    line(leftovers.length ? `${plural(leftovers.length, "unfinished file")} left by runs cut short` : "✓ No unfinished files", leftovers.length ? "Move to Trash" : null, async () => {
+      try { const n = await invoke("trash_leftovers", { paths: leftovers }); closeModal(); toast(`Moved ${plural(n, "unfinished file")} to the Trash`); } catch (e) { toast(String(e), true); }
+    });
+    m.append(list);
+    const row = el("div", "modal-actions");
+    const close = el("button", "primary", "Close");
+    close.addEventListener("click", closeModal);
+    row.append(close);
+    m.append(row);
+  });
+}
+
+// Box art for every game in the library, a few at a time, with progress in the footer
+// of the window as a toast.
+async function batchArt() {
+  if (!settings.boxArt) { toast("Box art is turned off in Settings."); return; }
+  const todo = (library.entries || []).filter((e) => !artFiles.has(artKey(e.system, e.title)));
+  if (!todo.length) { toast("Every game has been looked up already."); return; }
+  let done = 0, found = 0, stop = false;
+  const show = () => toast(`Getting box art: ${done} of ${todo.length}, ${found} found`, false, 0, { label: "Stop", run: () => { stop = true; } });
+  show();
+  let next = 0;
+  const worker = async () => {
+    while (!stop && next < todo.length) {
+      const e = todo[next++];
+      try { if (await artFile(e.system, e.title)) found++; } catch { /* none */ }
+      done++;
+      if (!stop) show();
+    }
+  };
+  await Promise.all([worker(), worker(), worker()]);
+  toast(`${stop ? "Stopped: " : ""}box art found for ${found} of ${done} games`, false, 6000);
+  if (currentView === "library") renderLibrary();
+}
+
+// Library › ⋯ › Export a list: a CSV of the games shown.
+async function exportList() {
+  const rows = shownEntries();
+  const path = await T.dialog.save({ title: "Export a list of the games", defaultPath: "Beehive library.csv", filters: [{ name: "CSV", extensions: ["csv"] }] });
+  if (!path) return;
+  const q = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+  const lines = [["Title", "System", "File", "Size (bytes)", "Uncompressed (bytes)", "Tracks", "Music (minutes)", "Discs", "Folder"].map(q).join(",")];
+  for (const e of rows) {
+    const folder = e.path.replace(/[\\/][^\\/]*$/, "");
+    lines.push([e.title, SYSTEMS[e.system] || e.system, baseName(e.path), e.bytes, e.originalBytes || e.bytes, e.tracks, Math.round((e.seconds || 0) / 60), (e.discs || []).length || 1, folder].map(q).join(","));
+  }
+  try { await invoke("write_text", { path, text: lines.join("\r\n") + "\r\n" }); toast(`Saved a list of ${plural(rows.length, "game")}`, false, 4000, { label: "Show in Finder", run: () => reveal(path) }); }
+  catch (e) { toast(String(e), true); }
+}
+
+// Library › ⋯ › Check a card: reads every .hive and .chd on a card (or any folder).
+async function checkCardDialog() {
+  const root = await chooseFolder("Check the games on this card", settings.deviceRoot);
+  if (!root) return;
+  const files = await invoke("list_packs", { root }).catch(() => []);
+  if (!files.length) { toast(`No .hive or .chd files in ${baseName(root) || root}.`); return; }
+  let stop = false, done = 0;
+  const bad = [];
+  openModal((m) => {
+    m.classList.add("wide-modal");
+    m.append(el("h2", null, `Checking ${baseName(root) || root}`));
+    const bar = el("div", "meter"); const fill = el("div", "meter-fill"); bar.append(fill);
+    const status = el("p", "muted small", `0 of ${files.length}`);
+    const out = el("ul", "small-list");
+    m.append(bar, status, out);
+    const row = el("div", "modal-actions");
+    const b = el("button", null, "Stop");
+    b.addEventListener("click", () => { if (done < files.length && !stop) stop = true; else closeModal(); });
+    row.append(b); m.append(row);
+    (async () => {
+      let next = 0;
+      const worker = async () => {
+        while (!stop && next < files.length) {
+          const f = files[next++];
+          try { await invoke("check_hive", { path: f }); }
+          catch (e) { bad.push(f); const li = el("li", "bad"); li.append(el("b", null, baseName(f)), `: ${e}`); out.append(li); }
+          done++;
+          fill.style.width = `${Math.round((done / files.length) * 100)}%`;
+          status.textContent = `${done} of ${files.length} checked${bad.length ? ` · ${bad.length} damaged` : ""}`;
+        }
+      };
+      await Promise.all([worker(), worker()]);
+      status.textContent = `${stop ? "Stopped after" : "Checked"} ${plural(done, "file")}: ${bad.length ? `${plural(bad.length, "damaged file")} (listed above): copy them to the card again` : "all fine"}`;
+      status.className = bad.length ? "bad small" : "muted small";
+      b.textContent = "Close"; b.classList.add("primary");
+    })();
+  }, false);
 }
 
 // ---------- drawing ----------
@@ -381,6 +561,7 @@ function libRow(g, showSystem) {
     else if (e.key === "ArrowDown" && li.nextElementSibling) { e.preventDefault(); li.nextElementSibling.focus(); }
     else if (e.key === "ArrowUp" && li.previousElementSibling) { e.preventDefault(); li.previousElementSibling.focus(); }
   });
+  dragOut(li, g);
   li.addEventListener("contextmenu", (e) => {
     e.preventDefault();
     // Right-click on one of several chosen games acts on all of them.
@@ -441,6 +622,7 @@ function libCard(g) {
     const step = { ArrowRight: 1, ArrowLeft: -1, ArrowDown: across, ArrowUp: -across }[e.key];
     if (step && cards[i + step]) { e.preventDefault(); cards[i + step].focus(); }
   });
+  dragOut(li, g);
   li.addEventListener("contextmenu", (e) => {
     e.preventDefault();
     if (libSel.has(g.path) && libSel.size > 1) chosenMenu(li);
@@ -475,6 +657,7 @@ function rowMenu(anchor, g) {
     { label: "Change box art…", action: () => changeArt(g.system, g.title, isHiveGame(g) ? f : null) },
     { label: g.discs && g.discs.length ? "Check these files" : "Check this file", action: () => checkAll([g]) },
     ...(isHiveGame(g) ? [{ label: g.discs && g.discs.length ? "Extract disc 1…" : "Extract…", action: async () => { const info = await hiveInfo(f); if (info) extractDialog(info); } }] : []),
+    ...(isHiveGame(g) && g.system === "snes" && !(g.discs && g.discs.length) ? [{ label: "Compress again…", action: () => recompressDialog(g) }] : []),
     { label: "Send to Device…", disabled: !isHiveGame(g), action: () => sendDialog([g]) },
     { label: "Show in Finder", action: () => reveal(g.path) },
   ]);
@@ -776,6 +959,56 @@ function changeArt(system, title, hivePath) {
 
 // Games go into <device folder>/<system folder> (Settings), e.g. roms/segacd on a
 // Knulli or Batocera card, with box art and gamelist.xml entries if wanted.
+// Library › Compress again: an SNES pack at another quality (smaller for a full card),
+// in place of the old one or beside it.
+function recompressDialog(g) {
+  openModal((m) => {
+    m.append(el("h2", null, `Compress ${g.title} again`));
+    m.append(el("p", "muted", `It's ${bytes(g.bytes)} now. Its music is compressed again at the quality you choose; the game, its title and pictures stay as they are.`));
+    const sel = el("select", "select");
+    sel.setAttribute("aria-label", "Quality");
+    for (const s of STEPS) sel.append(new Option(`${s.name}: ${s.desc}`, s.id));
+    sel.value = "smallest";
+    m.append(sel);
+    const how = el("div", "radio-list");
+    const mk = (val, text) => {
+      const l = el("label", "check-line");
+      const r = el("input"); r.type = "radio"; r.name = "recompress-how"; r.value = val; r.checked = val === "copy";
+      l.append(r, ` ${text}`);
+      how.append(l);
+    };
+    mk("copy", "Save it beside the old one, with the quality in its name");
+    mk("replace", "Replace the old one (it goes to the Trash)");
+    m.append(how);
+    const status = el("p", "muted small");
+    m.append(status);
+    const row = el("div", "modal-actions");
+    const cancel = el("button", null, "Cancel");
+    cancel.addEventListener("click", closeModal);
+    const go = el("button", "primary", "Compress");
+    go.addEventListener("click", async () => {
+      go.disabled = cancel.disabled = true;
+      modalCloseable = false;
+      status.textContent = "Compressing…";
+      const replace = m.querySelector("input[name=recompress-how]:checked").value === "replace";
+      try {
+        const out = await invoke("recompress_hive", { path: g.path, preset: sel.value, replace });
+        modalCloseable = true;
+        closeModal();
+        toast(`Compressed again: ${baseName(out)}`);
+        if (typeof scanLibrary === "function") scanLibrary();
+      } catch (e) {
+        status.textContent = String(e);
+        status.className = "bad small";
+        go.disabled = cancel.disabled = false;
+        modalCloseable = true;
+      }
+    });
+    row.append(cancel, go);
+    m.append(row);
+  });
+}
+
 function sendDialog(games) {
   games = games.filter(isHiveGame); // a .chd isn't for the Beehive cores
   if (!games.length) { toast("Only .hive files can be sent to a device."); return; }
@@ -783,6 +1016,7 @@ function sendDialog(games) {
   let withArt = settings.deviceArt;
   const ticked = new Set(games.map((g) => g.path));
   let sending = false;
+  let waitingCard = false;
   openModal((m) => {
     m.classList.add("wide-modal");
     m.append(el("h2", null, games.length === 1 ? `Send ${games[0].title} to a device` : "Send to Device"));
@@ -790,7 +1024,7 @@ function sendDialog(games) {
     const where = el("div", "path-row");
     const pickRoot = async () => {
       const d = await chooseFolder("The device's roms folder", root);
-      if (d) { root = d; saveSetting("deviceRoot", d); where.replaceChildren(pathChip(root, pickRoot)); refresh(); }
+      if (d) { root = d; saveSetting("deviceRoot", d); where.replaceChildren(pathChip(root, pickRoot)); where.append(find); refresh(); showCard(); }
     };
     where.append(pathChip(root, pickRoot));
     const find = el("button", "link small", "Find folders…");
@@ -801,6 +1035,32 @@ function sendDialog(games) {
     const folders = el("p", "muted small");
     folders.textContent = `Into each system's folder there, whatever its case or usual name (SNES, MD, SEGACD, PCECD…); if there's none: ${SYSTEM_ORDER.map((s) => `${SYSTEMS[s]} → ${settings.deviceFolders[s]}`).join(", ")} (change these in Settings).`;
     m.append(folders);
+    // A card Beehive knows: say so, and use its own folders. A plugged-in known card is
+    // chosen when the usual device folder isn't there.
+    const cardLine = el("p", "muted small");
+    m.append(cardLine);
+    const showCard = async () => {
+      const f = await foldersFor(root);
+      cardLine.textContent = f.known ? `This is your ${f.known.name} card${f.known.os ? ` (${f.known.os})` : ""}: its own folders are used (${SYSTEM_ORDER.map((s) => f.folders[s]).join(", ")}).`
+        : root ? "A card Beehive doesn't know yet: Find folders… remembers its folders." : "";
+    };
+    connectedRoot().then((r) => { if (r && r !== root) { root = r; where.replaceChildren(pathChip(root, pickRoot)); where.append(find); refresh(); } showCard(); });
+    // Only the games not on the card yet.
+    if (games.length > 1) {
+      const fresh = el("button", "link small", "Untick the games already on the card");
+      fresh.addEventListener("click", async () => {
+        if (!root) return;
+        const f = await foldersFor(root);
+        const items = games.map((g) => ({ path: g.path, title: g.title, system: g.system, art: null }));
+        const st = await invoke("device_compare", { items, root, folders: f.folders }).catch(() => null);
+        if (!st) return;
+        games.forEach((g, i) => { if (st[i] === "same") ticked.delete(g.path); });
+        for (const t of m.querySelectorAll(".send-list input[type=checkbox]")) t.checked = ticked.has(t.dataset.path);
+        refresh();
+        toast(`${st.filter((x) => x === "same").length} already there, ${st.filter((x) => x !== "same").length} to send`, false, 3000);
+      });
+      m.append(fresh);
+    }
     const artRow = el("label", "check-line");
     const art = el("input");
     art.type = "checkbox";
@@ -816,6 +1076,7 @@ function sendDialog(games) {
         const t = el("input");
         t.type = "checkbox";
         t.checked = true;
+        t.dataset.path = g.path;
         t.addEventListener("change", () => { if (t.checked) ticked.add(g.path); else ticked.delete(g.path); refresh(); });
         l.append(t, ` ${g.title}`, el("span", "muted small", ` · ${SYSTEMS[g.system] || ""} · ${bytes(g.bytes)}`));
         box.append(l);
@@ -833,12 +1094,13 @@ function sendDialog(games) {
     const refresh = () => {
       const list = games.filter((g) => ticked.has(g.path));
       const size = list.reduce((s, g) => s + g.bytes, 0);
-      go.disabled = sending || !root || !list.length;
-      go.textContent = list.length ? `Send ${plural(list.length, "game")} (${bytes(size)})` : "Send";
+      go.disabled = sending || waitingCard || !root || !list.length;
+      go.textContent = waitingCard ? "Waiting for the card…" : list.length ? `Send ${plural(list.length, "game")} (${bytes(size)})` : "Send";
     };
     cancel.addEventListener("click", () => { if (sending) invoke("cancel_send"); else closeModal(); });
     go.addEventListener("click", async () => {
       sending = true;
+      setBusy("send", true);
       modalCloseable = false;
       cancel.textContent = "Stop";
       refresh();
@@ -859,8 +1121,9 @@ function sendDialog(games) {
         // Games already on the device: asked about one by one (Skip first), unless
         // Settings says to always skip or always overwrite.
         const mode = settings.deviceExisting || "ask";
+        let there = null;
         if (mode !== "skip") {
-          const there = await invoke("on_device", { items, root, folders: settings.deviceFolders });
+          there = await invoke("on_device", { items, root, folders: (await foldersFor(root)).folders });
           const many = there.filter(Boolean).length > 1;
           let all = mode === "overwrite" ? "overwrite" : null;
           for (let i = 0; i < items.length; i++) {
@@ -870,16 +1133,44 @@ function sendDialog(games) {
             items[i].overwrite = a === "overwrite";
           }
         }
-        const r = await invoke("send_to_device", { items, root, folders: settings.deviceFolders });
+        // Room on the card for what isn't there yet.
+        const byPath = new Map(list.map((g) => [g.path, g]));
+        const need = items.filter((it, i) => !(there && there[i] && !it.overwrite)).reduce((s, it) => s + (byPath.get(it.path)?.bytes || 0), 0);
+        try {
+          const c = await invoke("run_checks", { needs: [{ path: root, bytes: need }] });
+          if (c.short.length && !await T.dialog.ask(`These games need about ${bytes(c.short[0].need)}, and only ${bytes(c.short[0].free)} is free on the card. Copying would stop when it fills up.`, { title: "Not enough room", kind: "warning", okLabel: "Send anyway", cancelLabel: "Cancel" })) {
+            status.textContent = "Not sent: not enough room on the card";
+            return;
+          }
+        } catch { /* no check: send */ }
+        const r = await invoke("send_to_device", { items, root, folders: (await foldersFor(root)).folders });
         const parts = [];
         if (r.copied) parts.push(`Copied ${plural(r.copied, "game")} (${bytes(r.bytes)})`);
         if (r.alreadyThere) parts.push(`${r.alreadyThere} already there`);
         if (r.failed.length) parts.push(`${r.failed.length} failed: ${r.failed.map((f) => `${f.path}: ${f.message}`).join("; ")}`);
         if (r.stopped) parts.push("stopped");
+        if (r.cardRemoved) {
+          // The card went away: wait for it, then offer to send the rest.
+          const left = r.cardRemoved.map((i) => list.find((g) => g.path === items[i].path)).filter(Boolean);
+          parts.push(`the card was removed, so ${plural(left.length, "game")} weren't copied. Put it back to carry on`);
+          ticked.clear();
+          for (const g of left) ticked.add(g.path);
+          for (const t of m.querySelectorAll(".send-list input[type=checkbox]")) t.checked = ticked.has(t.dataset.path);
+          waitingCard = true;
+          const wait = setInterval(async () => {
+            if (!document.body.contains(go)) { clearInterval(wait); return; }
+            if (await invoke("dir_exists", { path: root }).catch(() => false)) {
+              clearInterval(wait);
+              waitingCard = false;
+              status.textContent = "The card is back: send the rest when you're ready.";
+              refresh();
+            }
+          }, 1500);
+        }
         status.textContent = parts.join(" · ") || "Nothing to send";
         status.className = r.failed.length ? "bad small" : "muted small";
         // All went well: say so and close; a failure or a stop stays open to be read.
-        if (!r.failed.length && !r.stopped) {
+        if (!r.failed.length && !r.stopped && !r.cardRemoved) {
           sending = false;
           modalCloseable = true;
           closeModal();
@@ -893,6 +1184,7 @@ function sendDialog(games) {
       } finally {
         un();
         sending = false;
+        setBusy("send", false);
         modalCloseable = true;
         cancel.textContent = "Close";
         refresh();
@@ -973,6 +1265,15 @@ $("library-more").addEventListener("click", (e) => {
       ? { label: "Stop checking", action: () => { checkRun.stop = true; } }
       : { label: "Check every file", action: () => checkAll() },
     { label: "Find duplicates…", action: duplicatesDialog },
+    { label: "Library health…", disabled: !(library.entries || []).length, action: healthDialog },
+    { label: "Get box art for every game", disabled: !settings.boxArt || !(library.entries || []).length, action: batchArt },
+    { label: "Export a list…", disabled: !shown.length, action: exportList },
+    "-",
+    { label: "Sync with a card…", action: syncDialog },
+    { label: "Check a card…", action: checkCardDialog },
+    { label: "Check a card's BIOS files…", action: biosDialog },
+    { label: "Back up a card's saves…", action: backupSavesDialog },
+    { label: "Put saves back on a card…", action: restoreSavesDialog },
     "-",
     { label: filtered ? `Send ${plural(shown.length, "shown game")} to Device…` : "Send to Device…", disabled: !shown.length, action: () => sendDialog(shown) },
     "-",

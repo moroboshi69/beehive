@@ -6,6 +6,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod art;
+mod cards;
+mod checks;
 mod device;
 mod discs;
 mod survey;
@@ -61,6 +63,9 @@ struct AppState {
     library: Mutex<Option<HashMap<String, LibraryEntry>>>,
     /// Stop flag of a copy to a device.
     send_cancel: Arc<AtomicBool>,
+    /// Games are being compressed or copied to a device: closing the window or quitting
+    /// asks the window first (its "quit-requested" event) instead of closing at once.
+    busy: AtomicBool,
     /// Stop flag of the folder searches under way (the Compress page's Stop).
     search_cancel: Arc<AtomicBool>,
     /// `.hive` files the system asked the app to open (Finder, Explorer, the command line)
@@ -717,6 +722,31 @@ async fn measure_game(state: State<'_, AppState>, id: usize) -> Result<beehive::
     .map_err(|e| e.to_string())?
 }
 
+/// About 20 seconds of a queued game's music as it would sound at `preset` (None: as it
+/// is now), as little-endian 32-bit floats, the left channel then the right (as
+/// `track_read` gives them).
+#[tauri::command]
+async fn preview_sound(
+    state: State<'_, AppState>,
+    id: usize,
+    preset: Option<Preset>,
+) -> Result<tauri::ipc::Response, String> {
+    let game = state.games.lock().unwrap().games.get(&id).cloned().ok_or("that game is no longer in the queue")?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let s = beehive::measure::preview(&game, preset, &AtomicBool::new(false)).map_err(|e| format!("{e:#}"))?;
+        let frames = s.len() / 2;
+        let mut bytes = Vec::with_capacity(s.len() * 4);
+        for ch in 0..2 {
+            for f in 0..frames {
+                bytes.extend_from_slice(&(s[f * 2 + ch] as f32 / 32768.0).to_le_bytes());
+            }
+        }
+        Ok(tauri::ipc::Response::new(bytes))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 /// Stops measuring under way (compressing is about to start and wants the processor).
 #[tauri::command]
 fn cancel_measure(state: State<'_, AppState>) {
@@ -1135,6 +1165,159 @@ async fn survey_device(path: String, exact: bool) -> Result<Option<survey::Surve
         .map_err(|e| e.to_string())
 }
 
+/// Before compressing or sending: room on each drive, and the battery.
+#[tauri::command(async)]
+fn run_checks(needs: Vec<checks::Need>) -> checks::Checks {
+    checks::run_checks(&needs)
+}
+
+/// Unfinished files a run cut short left in these folders.
+#[tauri::command(async)]
+fn find_leftovers(dirs: Vec<String>) -> Vec<String> {
+    checks::find_leftovers(&dirs)
+}
+
+#[tauri::command(async)]
+fn trash_leftovers(paths: Vec<String>) -> Result<usize, String> {
+    checks::trash_leftovers(&paths).map_err(|e| format!("{e:#}"))
+}
+
+/// Library › Compress again: an SNES `.hive` packed again at `preset`. With `replace`,
+/// the new pack takes the old one's place (the old one goes to the Trash); otherwise it's
+/// saved beside it as "<name> (<quality>).hive". Returns the new pack's path.
+#[tauri::command]
+async fn recompress_hive(app: AppHandle, path: String, preset: Preset, replace: bool) -> Result<String, String> {
+    let work = cache_dir(&app)?.join(format!("recompress-{}", std::process::id()));
+    tauri::async_runtime::spawn_blocking(move || {
+        let src = PathBuf::from(&path);
+        let opts = PackOptions { preset, audio: None, data: DataCodec::ZstdSeekable, zstd_level: 19, title: None };
+        let tmp = work.with_extension("hive");
+        let _ = std::fs::remove_file(&tmp);
+        beehive::hive::recompress(&src, &tmp, &work, &opts, &AtomicBool::new(false)).map_err(|e| format!("{e:#}"))?;
+        let dest = if replace {
+            src.clone()
+        } else {
+            let stem = src.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+            let name = if preset == Preset::Archival { "Lossless".to_string() } else { format!("{preset:?}") };
+            let mut n = 1;
+            loop {
+                let suffix = if n == 1 { format!(" ({name})") } else { format!(" ({name} {n})") };
+                let d = src.with_file_name(format!("{stem}{suffix}.hive"));
+                if !d.exists() {
+                    break d;
+                }
+                n += 1;
+            }
+        };
+        if replace {
+            trash::delete(&src).map_err(|e| format!("can't move the old pack to the Trash: {e}"))?;
+        }
+        if std::fs::rename(&tmp, &dest).is_err() {
+            std::fs::copy(&tmp, &dest).map_err(|e| format!("can't save {}: {e}", dest.display()))?;
+            let _ = std::fs::remove_file(&tmp);
+        }
+        Ok(dest.to_string_lossy().into_owned())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Settings › Watch a folder: what's in it (not hidden), with each one's size and when
+/// it last changed (a folder: its newest file), for the window to spot new games.
+#[tauri::command(async)]
+fn watch_scan(path: String) -> Result<Vec<(String, u64, u64)>, String> {
+    fn stamp(p: &Path) -> (u64, u64) {
+        let m = |p: &Path| {
+            std::fs::metadata(p).ok().map(|m| {
+                (
+                    m.len(),
+                    m.modified()
+                        .ok()
+                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map_or(0, |d| d.as_secs()),
+                )
+            })
+        };
+        if p.is_dir() {
+            let mut size = 0;
+            let mut newest = 0;
+            for e in std::fs::read_dir(p).into_iter().flatten().flatten() {
+                if let Some((s, t)) = m(&e.path()) {
+                    size += s;
+                    newest = newest.max(t);
+                }
+            }
+            (size, newest)
+        } else {
+            m(p).unwrap_or((0, 0))
+        }
+    }
+    let rd = std::fs::read_dir(&path).map_err(|e| format!("can't read {path}: {e}"))?;
+    Ok(rd
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| !p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.')))
+        .map(|p| {
+            let (s, t) = stamp(&p);
+            (p.to_string_lossy().into_owned(), s, t)
+        })
+        .collect())
+}
+
+/// Library › Export a list: writes the text the window made (a CSV) to `path`.
+#[tauri::command(async)]
+fn write_text(path: String, text: String) -> Result<(), String> {
+    std::fs::write(&path, text).map_err(|e| format!("can't write {path}: {e}"))
+}
+
+/// Library › Check a card: every `.hive` and `.chd` on it (its hidden multi-disc folders
+/// too), for the window to check one by one.
+#[tauri::command(async)]
+fn list_packs(root: String) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut dirs = vec![(PathBuf::from(&root), 0)];
+    while let Some((d, depth)) = dirs.pop() {
+        let Ok(rd) = std::fs::read_dir(&d) else { continue };
+        for e in rd.flatten() {
+            let p = e.path();
+            let name = e.file_name().to_string_lossy().to_lowercase();
+            let Ok(t) = e.file_type() else { continue };
+            if t.is_dir() && depth < 4 && !matches!(name.as_str(), ".trashes" | ".spotlight-v100" | ".fseventsd") {
+                dirs.push((p, depth + 1));
+            } else if t.is_file() && !name.starts_with("._") && (name.ends_with(".hive") || name.ends_with(".chd")) {
+                out.push(p.to_string_lossy().into_owned());
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// Free bytes on the drive a folder is (or will be) on.
+#[tauri::command(async)]
+fn free_bytes(path: String) -> Option<u64> {
+    checks::free_space(Path::new(&path)).map(|(_, free)| free)
+}
+
+/// Is this folder there (a card back in its reader)?
+#[tauri::command(async)]
+fn dir_exists(path: String) -> bool {
+    Path::new(&path).is_dir()
+}
+
+/// The window says whether games are being compressed or sent (see `AppState::busy`).
+#[tauri::command]
+fn set_busy(on: bool, state: State<'_, AppState>) {
+    state.busy.store(on, Ordering::Relaxed);
+}
+
+/// Quits after the window's "Close when done" or "Stop and close".
+#[tauri::command]
+fn quit_now(app: AppHandle, state: State<'_, AppState>) {
+    state.busy.store(false, Ordering::Relaxed);
+    app.exit(0);
+}
+
 /// The discs a multi-disc game's `.m3u` lists (for the player, which opens each).
 #[tauri::command(async)]
 fn read_playlist(path: String) -> Result<Vec<String>, String> {
@@ -1401,6 +1584,9 @@ struct SendSummary {
     bytes: u64,
     failed: Vec<Problem>,
     stopped: bool,
+    /// The card went away mid-copy: the games from this one on (indexes into the list
+    /// sent) weren't copied, to send again when it's back.
+    card_removed: Option<Vec<usize>>,
     /// The folders games went into, for the window to name.
     places: Vec<String>,
 }
@@ -1425,6 +1611,110 @@ async fn on_device(items: Vec<SendItem>, root: String, folders: HashMap<String, 
     .map_err(|e| e.to_string())
 }
 
+/// Which card a folder is on (to remember each card's folders).
+#[tauri::command(async)]
+fn card_id(path: String) -> Option<cards::CardId> {
+    cards::card_id(Path::new(&path))
+}
+
+/// Sync: how each library game stands on the card ("missing", "same", "changed").
+#[tauri::command(async)]
+fn device_compare(items: Vec<SendItem>, root: String, folders: HashMap<String, String>) -> Vec<&'static str> {
+    items
+        .iter()
+        .map(|it| {
+            let wanted = folders.get(&it.system).cloned().unwrap_or_else(|| it.system.clone());
+            cards::compare(Path::new(&it.path), &device::system_dir(Path::new(&root), &wanted, &it.system))
+        })
+        .collect()
+}
+
+/// Sync: `.hive` games in these systems' folders on the card that aren't in `keep`.
+#[tauri::command(async)]
+fn device_extras(
+    root: String,
+    folders: HashMap<String, String>,
+    systems: Vec<String>,
+    keep: Vec<String>,
+) -> Vec<String> {
+    let keep: std::collections::HashSet<String> = keep.into_iter().collect();
+    let mut out = Vec::new();
+    for s in systems {
+        let wanted = folders.get(&s).cloned().unwrap_or_else(|| s.clone());
+        out.extend(cards::extras(&device::system_dir(Path::new(&root), &wanted, &s), &keep));
+    }
+    out
+}
+
+/// Sync: games on the card to the Trash (only `.hive` and `.m3u` files under `root`; a
+/// multi-disc game's discs too).
+#[tauri::command(async)]
+fn trash_on_card(root: String, paths: Vec<String>) -> Result<usize, String> {
+    let root = PathBuf::from(root);
+    let mut n = 0;
+    for p in paths.iter().map(PathBuf::from) {
+        let ext = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+        if !p.starts_with(&root) || !(ext == "hive" || ext == "m3u") || !p.is_file() {
+            continue;
+        }
+        if ext == "m3u" {
+            for d in beehive::multidisc::read_m3u(&p).unwrap_or_default() {
+                if d.starts_with(&root) && d.extension().is_some_and(|e| e == "hive") && d.is_file() {
+                    trash::delete(&d).map_err(|e| e.to_string())?;
+                }
+            }
+        }
+        trash::delete(&p).map_err(|e| e.to_string())?;
+        n += 1;
+    }
+    Ok(n)
+}
+
+fn saves_dir(card: &str) -> Result<PathBuf, String> {
+    let home = std::env::var_os("HOME").ok_or("no home folder")?;
+    let safe: String = card.chars().map(|c| if "/\\:*?\"<>|".contains(c) { '-' } else { c }).collect();
+    Ok(PathBuf::from(home).join("Documents/Beehive Saves").join(safe))
+}
+
+/// Copies the card's saves into Documents/Beehive Saves/<card>/<date time>.
+#[tauri::command(async)]
+fn backup_saves(root: String, card: String, stamp: String) -> Result<cards::Backup, String> {
+    cards::backup_saves(Path::new(&root), &saves_dir(&card)?, &stamp).map_err(|e| format!("{e:#}"))
+}
+
+/// The card's backups, newest first.
+#[tauri::command(async)]
+fn list_backups(card: String) -> Vec<String> {
+    let Ok(dir) = saves_dir(&card) else { return Vec::new() };
+    let mut v: Vec<String> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.path().is_dir())
+        .map(|e| e.path().to_string_lossy().into_owned())
+        .collect();
+    v.sort();
+    v.reverse();
+    v
+}
+
+/// The saves a backup would put back (those that differ from the card's).
+#[tauri::command(async)]
+fn restore_plan(backup: String, root: String) -> Vec<(String, String)> {
+    cards::restore_plan(Path::new(&backup), Path::new(&root))
+}
+
+#[tauri::command(async)]
+fn restore_saves(plan: Vec<(String, String)>) -> Result<usize, String> {
+    cards::restore(&plan).map_err(|e| format!("{e:#}"))
+}
+
+/// The Sega CD and PC Engine CD BIOS files on the card, checked.
+#[tauri::command(async)]
+fn bios_check(root: String) -> Vec<cards::Bios> {
+    cards::bios_check(Path::new(&root))
+}
+
 #[tauri::command]
 async fn send_to_device(
     app: AppHandle,
@@ -1441,6 +1731,7 @@ async fn send_to_device(
             bytes: 0,
             failed: Vec::new(),
             stopped: false,
+            card_removed: None,
             places: Vec::new(),
         };
         let total = items.len();
@@ -1470,6 +1761,10 @@ async fn send_to_device(
                 }
                 Ok(device::Sent::AlreadyThere) => sum.already_there += 1,
                 Err(_) if cancel.load(Ordering::Relaxed) => sum.stopped = true,
+                Err(_) if !Path::new(&root).is_dir() => {
+                    sum.card_removed = Some((i..total).collect());
+                    break;
+                }
                 Err(e) => sum.failed.push(Problem { path: it.title.clone(), message: format!("{e:#}") }),
             }
         }
@@ -1560,7 +1855,16 @@ fn main() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_drag::init())
         .manage(AppState::default())
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if window.state::<AppState>().busy.load(Ordering::Relaxed) {
+                    api.prevent_close();
+                    let _ = window.emit("quit-requested", ());
+                }
+            }
+        })
         .setup(|app| {
             // Windows and Linux pass the files to open on the command line.
             let files = hive_args(std::env::args().skip(1));
@@ -1581,6 +1885,27 @@ fn main() {
             write_playlist,
             read_playlist,
             survey_device,
+            set_busy,
+            preview_sound,
+            run_checks,
+            find_leftovers,
+            trash_leftovers,
+            dir_exists,
+            free_bytes,
+            recompress_hive,
+            watch_scan,
+            write_text,
+            list_packs,
+            card_id,
+            device_compare,
+            device_extras,
+            trash_on_card,
+            backup_saves,
+            list_backups,
+            restore_plan,
+            restore_saves,
+            bios_check,
+            quit_now,
             remove_game,
             clear_queue,
             plan_output,
@@ -1617,6 +1942,14 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("error while running Beehive");
     app.run(|_app, _event| {
+        // ⌘Q and Quit from the menu or the Dock: the same question as closing the window.
+        if let tauri::RunEvent::ExitRequested { api, .. } = &_event {
+            if _app.state::<AppState>().busy.load(Ordering::Relaxed) {
+                api.prevent_exit();
+                let _ = _app.emit("quit-requested", ());
+                return;
+            }
+        }
         // macOS hands over files opened from Finder as an event, at launch too.
         #[cfg(target_os = "macos")]
         if let tauri::RunEvent::Opened { urls } = _event {
