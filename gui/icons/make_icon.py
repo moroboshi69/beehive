@@ -55,8 +55,10 @@ def rgb(h):
 
 
 def write_png(g):
-    size, cell = 1024, 44                      # 16 cells of 44 px: 704 px of art
-    off = (size - N * cell) // 2
+    # 16 cells of 51 px: 816 px of art, as big as fits the 824 px tile (the wings nearly
+    # touch its sides). The bee uses rows 0-14, so those 15 rows are centred.
+    size, cell = 1024, 51
+    off, off_y = (size - N * cell) // 2, (size - 15 * cell) // 2
     half, radius = 412, 92                     # the macOS icon tile
     c = size / 2
     rows = []
@@ -68,7 +70,7 @@ def write_png(g):
             d = (max(qx, 0) ** 2 + max(qy, 0) ** 2) ** 0.5 + min(max(qx, qy), 0) - radius
             a = min(1.0, max(0.0, 0.5 - d))
             col = rgb(TILE)
-            gx, gy = (x - off) // cell, (y - off) // cell
+            gx, gy = (x - off) // cell, (y - off_y) // cell
             if 0 <= gx < N and 0 <= gy < N and g[gy][gx]:
                 col = rgb(g[gy][gx])
             row += bytes((*col, int(a * 255 + 0.5)))
@@ -99,7 +101,8 @@ def write_svg(g):
             x = end + 1
     svg = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">'
            f'<rect x="2" y="2" width="60" height="60" rx="14" fill="{TILE}"/>'
-           '<g transform="translate(8 8) scale(3)" shape-rendering="crispEdges">'
+           # 16 x 3.6 = 57.6 of the tile's 60, the 15 rows used centred, as in the PNG
+           '<g transform="translate(3.2 5) scale(3.6)" shape-rendering="crispEdges">'
            + "".join(parts) + "</g></svg>\n")
     open("ui/logo.svg", "w").write(svg)
 
