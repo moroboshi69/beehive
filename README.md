@@ -29,6 +29,9 @@ The packager works, and the emulator core plays `.hive` packs (zstd data, FLAC a
 - [x] Desktop app: a player for `.hive` files (playlists, library, extract), and updates from GitHub
 - [x] Sega CD packs (`.chd`): packager, spec ([SPEC.md §10](SPEC.md)), the desktop app, and the same Genesis Plus GX fork
 - [x] PC Engine CD packs (`.chd`): packager, spec ([SPEC.md §11](SPEC.md)), the desktop app, and a Beetle PCE Fast fork that plays them, at [moroboshi69/beetle-pce-fast-beehive](https://github.com/moroboshi69/beetle-pce-fast-beehive) (branch `beehive`)
+- [x] Built-in CHD writer: any disc game (also PlayStation, Saturn and Dreamcast `.gdi`) can become a `.chd`, the same as chdman makes, with no chdman needed
+- [x] Pictures in packs: box art, title screen and screenshot from libretro-thumbnails, stored inside the `.hive` ([SPEC.md §12](SPEC.md))
+- [x] Desktop app: opens and plays `.chd` files as well as `.hive`, and an Info panel for every game
 
 ## Building and using the packager
 
@@ -118,7 +121,8 @@ list of packs.
 ## CD images (.chd, .cue, .iso)
 
 Every disc game (MSU-MD, Sega CD, PC Engine CD) can come as any of these, and packs the
-same way:
+same way (PlayStation, Saturn and Dreamcast games can't become a `.hive`, but can become a
+`.chd`; see below):
 
 - **`.chd`**, as made by chdman.
 - **`.cue`** with the files it names: one `.bin` for the whole disc, a `.bin` per track,
@@ -135,13 +139,27 @@ game as both `.chd` and `.cue`, the `.chd` is used.
 
 Other audio files in a `.cue` (MP3, FLAC, Ogg) aren't supported yet; Beehive says so.
 
+### Making a .chd
+
+```sh
+./target/release/beehive chd "Game (USA).cue"     # writes "Game (USA).chd"
+```
+
+`beehive chd` turns a `.cue`, `.iso` or Dreamcast `.gdi` into a `.chd` without chdman, and
+the result is the same as `chdman createcd` (or `creategd`) makes: the same data SHA-1 and
+track list, checked on Saturn and synthetic discs. The new file is read back and checked
+before it is kept. In the app, choose `.chd` instead of `.hive` for a game in the Compress
+queue; PlayStation, Saturn and Dreamcast games can only become a `.chd`.
+
 ## The desktop app
 
 The Beehive app is a player for `.hive` files and a tool for making them. It has four screens:
 
-- **Player** (the first screen). Open Hive… (or drop a `.hive` on the window, or
-  double-click one in Finder or Explorer) shows the game's tracks and what's inside, and
-  checks every file in the background, like `beehive verify`. Play, pause, previous and
+- **Player** (the first screen). Open… a `.hive` or a `.chd` (or drop one on the window, or
+  double-click a `.hive` in Finder or Explorer) to see the game's tracks and what's inside;
+  every file is checked in the background, like `beehive verify` (a `.chd` like
+  `chdman verify`). A `.chd`'s CD audio tracks play like a pack's. Hover over a button to
+  see what it does and its keyboard shortcut. Play, pause, previous and
   next, ±10 seconds and a scrub bar sit in the playback bar on every screen. A track that
   loops plays its loop twice and fades out (Settings can turn this off); repeat can be off,
   the whole list, or one track. **Extract…** writes the game's files into a folder: the
@@ -149,7 +167,16 @@ The Beehive app is a player for `.hive` files and a tool for making them. It has
   as `.ogg`/`.flac`, or for an SNES game a playable MSU-1 folder with `.pcm` tracks.
 - **Playlists** hold tracks from any `.hive`. Tracks of a `.hive` opened from Finder or
   Explorer join the Main Playlist (once each).
-- **Library** lists every `.hive` in the folders you add, by system; one click plays a game.
+- **Library** lists every `.hive` and `.chd` in the folders you add, by system. The play
+  button (or a click on the box art) opens the game in the Player and starts its music; ▸
+  shows its tracks, to play from any of them. A game's ⋯ button (or a right-click) has Add
+  to playlist…, Info…, Change box art…, Check this file (reads the whole file back and
+  checks every hash, as the Player does), Send to device… and Show in Finder.
+- **Info** (from the Player or a Library game's ⋯ button) shows the game's box art, title
+  screen and screenshot, the name it was matched as, and everything about the file: its
+  system, ROM and data with their SHA-1, the disc's tracks, the music, every file inside
+  and the last check. A `.hive`'s pictures can be fetched again, replaced with a file of
+  your own, or removed; they are changed inside the `.hive` without repacking it.
 - **Compress** (New Hive…) is a queue of games. Click **+** and choose any file of a game
   (its ROM, `.msu`, a `-N.pcm` track, a `.chd`, `.cue`, `.bin` or `.iso`) to add that game
   with all its files, or choose a folder to add every game in it; dropping files and folders
@@ -157,7 +184,10 @@ The Beehive app is a player for `.hive` files and a tool for making them. It has
   quality, and details showing its files and how big each part should get. **Compress**
   works through the ticked games one at a time; finished games move below the waiting ones,
   and a summary lists each game's size before and after when the run ends. Clear finished
-  and Remove all tidy the list.
+  and Remove all tidy the list. Each new `.hive` then gets its box art, title screen and
+  screenshot from [libretro-thumbnails](https://github.com/libretro-thumbnails), stored
+  inside it, found by the game's name (Settings can turn this off). The emulator cores
+  ignore them.
 - **Settings**: the default folder for new `.hive` files and one for each system, the
   player's looping, updates, and About.
 

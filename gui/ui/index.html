@@ -66,6 +66,10 @@
             <option value="saved">Most space saved</option>
             <option value="added">Newest first</option>
           </select>
+          <span class="seg" role="group" aria-label="Show as">
+            <button class="icon" id="library-as-list" title="List" aria-label="Show as a list" aria-pressed="true"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></svg></button>
+            <button class="icon" id="library-as-grid" title="Grid" aria-label="Show as a grid of box art" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="7" height="7" rx="1.5" fill="currentColor"/><rect x="13" y="4" width="7" height="7" rx="1.5" fill="currentColor"/><rect x="4" y="13" width="7" height="7" rx="1.5" fill="currentColor"/><rect x="13" y="13" width="7" height="7" rx="1.5" fill="currentColor"/></svg></button>
+          </span>
           <button id="library-rescan">Rescan</button>
           <button class="primary" id="library-add">Add folder…</button>
           <button class="icon more-button" id="library-more" title="More" aria-label="More"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1.8" fill="currentColor"/><circle cx="12" cy="12" r="1.8" fill="currentColor"/><circle cx="19" cy="12" r="1.8" fill="currentColor"/></svg></button>
@@ -142,13 +146,13 @@
             <div class="quality-ends" aria-hidden="true"><span>Smaller files</span><span>Better sound</span></div>
             <p class="quality-note muted">Mega Drive, Sega CD and PC Engine CD games can't use Lossless and are compressed at High. Each game in the queue can also have its own quality.</p>
           </div>
-          <div class="dest">
-            <span class="dest-label">Save .hive files to</span>
-            <div class="path-row">
-              <span class="path" id="dest-path"></span>
-              <button id="pick-dest" class="small">Choose…</button>
+          <div class="make-card">
+            <div class="card-head"><h2>Make</h2></div>
+            <div class="make-choice" role="radiogroup" aria-label="What to make of disc games">
+              <label title="A .hive: the music recompressed at the quality above, for Beehive's own cores"><input type="radio" name="make" value="hive" id="make-hive"> .hive</label>
+              <label title="A .chd: the whole CD image, lossless, as chdman makes it; any emulator that reads CHD plays it"><input type="radio" name="make" value="chd" id="make-chd"> .chd</label>
             </div>
-            <span class="muted small" id="dest-note"></span>
+            <p class="make-note muted">.chd keeps the disc exactly as it is, for any emulator that reads CHD (no change in sound quality). SNES MSU-1 games are always .hive; PlayStation, Saturn and Dreamcast discs are always .chd. Each game in the queue can also be set on its own.</p>
           </div>
         </section>
       </aside>
@@ -157,6 +161,15 @@
       <div class="footer-info">
         <div id="footer-text"></div>
         <div id="overall" class="meter hidden"><div class="meter-fill" id="overall-fill"></div></div>
+      </div>
+      <div class="dest-foot">
+        <span class="dest-label">Save to</span>
+        <button id="pick-dest" class="dest-button" title="Choose where compressed games are saved">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" fill="currentColor"/></svg>
+          <span class="path" id="dest-path"></span>
+          <span class="dest-change">Change…</span>
+        </button>
+        <span class="muted small" id="dest-note"></span>
       </div>
       <div class="row gap" id="footer-actions">
         <button id="last-summary" class="ghost hidden">Last run</button>
@@ -185,6 +198,10 @@
         <label class="setting check-setting">
           <div><b>Show box art</b><p class="muted">Pictures come from libretro-thumbnails (on GitHub), found by each game's name and kept on this computer. To pick a different one, click the art on a game's page, or use a game's ⋯ button in the Library.</p></div>
           <input type="checkbox" id="set-art">
+        </label>
+        <label class="setting check-setting">
+          <div><b>Put pictures in new .hive files</b><p class="muted">When a game is compressed, its box art, title screen and screenshot from libretro-thumbnails go inside the .hive, so they travel with it. Change them later from a game's Info panel.</p></div>
+          <input type="checkbox" id="set-embed">
         </label>
         <div class="setting">
           <div><b>Device folder</b><p class="muted">Where “Send to device” copies games: your handheld's roms folder, or the one on its SD card.</p></div>
@@ -264,15 +281,15 @@
   </div>
   <div class="tp-center">
     <div class="tp-buttons">
-      <button class="tp" id="tp-prev" title="Previous track" aria-label="Previous track"><svg viewBox="0 0 24 24"><path d="M6 5v14" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/><path d="M19 5L9 12l10 7z" fill="currentColor"/></svg></button>
-      <button class="tp" id="tp-back" title="Back 10 seconds" aria-label="Back 10 seconds"><svg viewBox="0 0 24 24"><path d="M11 6L4 12l7 6zM20 6l-7 6 7 6z" fill="currentColor"/></svg></button>
+      <button class="tp" id="tp-prev" title="Previous track (⌘←)" aria-label="Previous track"><svg viewBox="0 0 24 24"><path d="M6 5v14" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/><path d="M19 5L9 12l10 7z" fill="currentColor"/></svg></button>
+      <button class="tp" id="tp-back" title="Back 10 seconds (←)" aria-label="Back 10 seconds"><svg viewBox="0 0 24 24"><path d="M11 6L4 12l7 6zM20 6l-7 6 7 6z" fill="currentColor"/></svg></button>
       <button class="tp play" id="tp-play" title="Play" aria-label="Play"><svg viewBox="0 0 24 24"><path id="play-path" d="M8 5l12 7-12 7z" fill="currentColor"/></svg></button>
-      <button class="tp" id="tp-fwd" title="Forward 10 seconds" aria-label="Forward 10 seconds"><svg viewBox="0 0 24 24"><path d="M13 6l7 6-7 6zM4 6l7 6-7 6z" fill="currentColor"/></svg></button>
-      <button class="tp" id="tp-next" title="Next track" aria-label="Next track"><svg viewBox="0 0 24 24"><path d="M18 5v14" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/><path d="M5 5l10 7-10 7z" fill="currentColor"/></svg></button>
+      <button class="tp" id="tp-fwd" title="Forward 10 seconds (→)" aria-label="Forward 10 seconds"><svg viewBox="0 0 24 24"><path d="M13 6l7 6-7 6zM4 6l7 6-7 6z" fill="currentColor"/></svg></button>
+      <button class="tp" id="tp-next" title="Next track (⌘→)" aria-label="Next track"><svg viewBox="0 0 24 24"><path d="M18 5v14" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/><path d="M5 5l10 7-10 7z" fill="currentColor"/></svg></button>
     </div>
     <div class="scrub">
       <span id="tp-pos">0:00</span>
-      <input type="range" id="tp-scrub" min="0" max="1000" value="0" step="1" aria-label="Position in the track" disabled>
+      <input type="range" id="tp-scrub" title="Drag to move through the track (← / → jump 10 seconds)" min="0" max="1000" value="0" step="1" aria-label="Position in the track" disabled>
       <span id="tp-len">0:00</span>
     </div>
   </div>
@@ -281,7 +298,7 @@
     <button class="tp small-tp" id="tp-shuffle" title="Shuffle: off" aria-label="Shuffle: off"><svg viewBox="0 0 24 24"><path d="M4 7h3.5c2 0 3.2 1 4.3 2.8l1.4 2.4C14.3 14 15.5 17 17.5 17H20m0 0l-3-3m3 3l-3 3M4 17h3.5c1.4 0 2.4-.6 3.2-1.6M20 7h-2.5c-1.4 0-2.4.6-3.2 1.6M20 7l-3-3m3 3l-3 3" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
     <button class="tp small-tp" id="tp-repeat" title="Repeat: off" aria-label="Repeat: off"><svg viewBox="0 0 24 24"><path d="M4 11V9a3 3 0 0 1 3-3h11l-3-3m3 3l-3 3M20 13v2a3 3 0 0 1-3 3H6l3 3m-3-3l3-3" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg><i id="repeat-one" class="hidden">1</i></button>
     <svg class="vol-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9h4l5-4v14l-5-4H4z" fill="currentColor"/><path d="M16 8.5a5 5 0 0 1 0 7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
-    <input type="range" id="tp-volume" min="0" max="100" value="80" aria-label="Volume">
+    <input type="range" id="tp-volume" title="Volume" min="0" max="100" value="80" aria-label="Volume">
   </div>
 </footer>
 
@@ -294,6 +311,7 @@
 <script src="compress.js"></script>
 <script src="player.js"></script>
 <script src="library.js"></script>
+<script src="info.js"></script>
 <script src="settings.js"></script>
 <script src="main.js"></script>
 </body>

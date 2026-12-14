@@ -31,7 +31,7 @@ async function scanLibrary() {
 }
 
 async function addLibraryFolder() {
-  const path = await T.dialog.open({ directory: true, multiple: true, title: "Add folders of .hive files to the library" });
+  const path = await T.dialog.open({ directory: true, multiple: true, title: "Add folders of .hive and .chd files to the library" });
   if (!path) return;
   saveSetting("libraryFolders", [...new Set([...settings.libraryFolders, ...[].concat(path)])]);
   scanLibrary();
@@ -80,6 +80,8 @@ function renderLibrary() {
     chips.append(c);
   }
   $("library-sort").value = settings.librarySort;
+  $("library-as-list").setAttribute("aria-pressed", String(settings.libraryView !== "grid"));
+  $("library-as-grid").setAttribute("aria-pressed", String(settings.libraryView === "grid"));
   const list = $("library-list");
   list.replaceChildren();
   const entries = library.entries || [];
@@ -87,12 +89,12 @@ function renderLibrary() {
   const total = entries.reduce((s, e) => s + e.bytes, 0);
   const original = entries.reduce((s, e) => s + (e.originalBytes || e.bytes), 0);
   const bad = entries.filter((e) => { const c = checkState(e); return c && !c.ok; }).length;
-  let sub = !settings.libraryFolders.length ? "Add the folders your .hive files are in."
+  let sub = !settings.libraryFolders.length ? "Add the folders your .hive and .chd files are in."
     : `${plural(entries.length, "game")} · ${bytes(total)}`
       + (original > total ? ` · ${bytes(original - total)} saved (${saving(original, total)} than uncompressed)` : "");
   if (checkRun.running) sub += ` · checking ${Math.min(checkRun.done + 1, checkRun.total)} of ${checkRun.total}…`;
   else if (bad) sub += ` · ${plural(bad, "damaged file")}`;
-  if (library.scanning) sub = library.entries && library.entries.length ? `${sub} · looking for changes…` : "Looking for .hive files…";
+  if (library.scanning) sub = library.entries && library.entries.length ? `${sub} · looking for changes…` : "Looking for .hive and .chd files…";
   $("library-sub").textContent = sub;
   $("library-rescan").disabled = library.scanning || !settings.libraryFolders.length;
   $("library-more").disabled = !entries.length;
@@ -108,7 +110,7 @@ function renderLibrary() {
     return;
   }
   if (entries.length && !shown.length) list.append(el("p", "muted pad", "Nothing matches."));
-  if (!library.scanning && !entries.length && settings.libraryFolders.length) list.append(el("p", "muted pad", "No .hive files in these folders yet."));
+  if (!library.scanning && !entries.length && settings.libraryFolders.length) list.append(el("p", "muted pad", "No .hive or .chd files in these folders yet."));
   // By system: a heading per system. Any other order: one list.
   const groups = settings.librarySort === "system"
     ? SYSTEM_ORDER.map((sys) => [sys, shown.filter((e) => e.system === sys)]).filter(([, g]) => g.length)
@@ -121,8 +123,12 @@ function renderLibrary() {
       h.append(systemBadge(sys), ` ${plural(games.length, "game")}`);
       group.append(h);
     }
-    const ul = el("ul", "lib-list");
-    for (const g of games) ul.append(libRow(g, !sys));
+    const grid = settings.libraryView === "grid";
+    const ul = el("ul", grid ? "lib-grid" : "lib-list");
+    for (const g of games) {
+      ul.append(grid ? libCard(g) : libRow(g, !sys));
+      if (!grid && libOpen.has(g.path)) ul.append(libTracks(g));
+    }
     group.append(ul);
     list.append(group);
   }
@@ -166,7 +172,7 @@ function pickRow(g, e) {
   }
   renderLibrary();
   // Keep the keyboard where the click was.
-  const row = [...document.querySelectorAll(".lib-row")].find((r) => r.dataset.path === g.path);
+  const row = [...document.querySelectorAll("#library-list [data-path]")].find((r) => r.dataset.path === g.path);
   if (row) row.focus();
 }
 
@@ -199,6 +205,70 @@ async function trashChosen(list) {
   } catch (err) { toast(String(err), true, 8000); }
 }
 
+// Games whose music tracks are shown under their row (list view).
+const libOpen = new Set();
+
+// Opens a game's .hive or .chd for its track list, once; null (with a message) if it can't.
+async function hiveInfo(path) {
+  if (lib.hives.has(path)) return lib.hives.get(path);
+  try {
+    const info = await invoke("open_hive", { path });
+    lib.hives.set(path, info);
+    return info;
+  } catch (e) {
+    toast(`Can't open ${baseName(path)}: ${e}`, true, 8000);
+    return null;
+  }
+}
+
+async function toggleTracks(g) {
+  if (libOpen.has(g.path)) libOpen.delete(g.path);
+  else {
+    if (!(await hiveInfo(g.path))) return;
+    libOpen.add(g.path);
+  }
+  renderLibrary();
+}
+
+// The music tracks of an expanded game: click a track to play the game from there.
+function libTracks(g) {
+  const li = el("li", "lib-tracks");
+  const info = lib.hives.get(g.path);
+  if (!info || !info.tracks.length) { li.append(el("div", "muted small", info ? "No music tracks." : "Opening…")); return li; }
+  const items = info.tracks.map((t) => trackItem(info, t));
+  const ol = el("ol", "lib-track-list");
+  items.forEach((it, i) => {
+    const row = el("li", "lib-track");
+    row.tabIndex = 0;
+    row.title = "Play from this track (right-click: add to a playlist)";
+    const playing = sameTrack(player.current(), it);
+    if (playing) row.classList.add("playing");
+    row.append(el("span", "num muted", String(it.number)), el("span", "lib-track-name", trackName(it)), el("span", "num muted", duration(it.seconds)));
+    const go = () => play(items, i, { kind: "hive", path: info.path });
+    row.addEventListener("click", go);
+    row.addEventListener("keydown", (e) => { if (e.key === "Enter") go(); });
+    row.addEventListener("contextmenu", (e) => { e.preventDefault(); playlistMenu(row, [it]); });
+    ol.append(row);
+  });
+  li.append(ol);
+  return li;
+}
+
+// Opens a game in the Player and plays its music from the first track.
+async function playGame(path) {
+  await openHiveInPlayer(path);
+  const info = lib.hives.get(path);
+  if (!info || !info.tracks.length) return;
+  play(info.tracks.map((t) => trackItem(info, t)), 0, { kind: "hive", path });
+}
+
+async function addGameToPlaylist(anchor, g) {
+  const info = await hiveInfo(g.path);
+  if (!info) return;
+  if (!info.tracks.length) { toast(`${g.title} has no music tracks.`, false, 3000); return; }
+  playlistMenu(anchor, info.tracks.map((t) => trackItem(info, t)));
+}
+
 function libRow(g, showSystem) {
   const li = el("li", libSel.has(g.path) ? "lib-row selected" : "lib-row");
   li.dataset.path = g.path;
@@ -207,10 +277,10 @@ function libRow(g, showSystem) {
   li.title = g.path;
   const thumb = el("div", `lib-art art sys-${g.system}`);
   thumb.innerHTML = PLAY_ICON;
-  thumb.title = "Open in the Player";
+  thumb.title = "Play this game's music";
   thumb.setAttribute("role", "button");
-  thumb.setAttribute("aria-label", `Open ${g.title} in the Player`);
-  lazyArt(thumb, g.system, g.title);
+  thumb.setAttribute("aria-label", `Play ${g.title}'s music in the Player`);
+  lazyArt(thumb, g.system, g.title, g.path, embeddedArt(g));
   const name = el("div", "lib-name");
   name.append(el("div", "game-name", g.title), el("div", "game-sub", showSystem ? `${SYSTEMS[g.system] || ""} · ${g.path}` : g.path));
   const music = el("div", "muted num", g.tracks ? `${plural(g.tracks, "track")} · ${duration(g.seconds)}` : "no music");
@@ -222,11 +292,16 @@ function libRow(g, showSystem) {
   check.title = c ? (c.ok ? "Every file checks out" : `Damaged: ${c.message}`) : "Not checked yet";
   const more = iconButton("More", MORE_ICON, (e) => { if (e) e.stopPropagation(); rowMenu(more, g); });
   more.tabIndex = -1;
-  li.append(thumb, name, music, size, check, more);
+  const shown = libOpen.has(g.path);
+  const expand = iconButton(shown ? "Hide the tracks" : "Show the tracks", shown ? "▾" : "▸", (e) => { if (e) e.stopPropagation(); toggleTracks(g); });
+  expand.classList.add("lib-expand");
+  expand.tabIndex = -1;
+  expand.disabled = !g.tracks;
+  li.append(expand, thumb, name, music, size, check, more);
   const open = () => openHiveInPlayer(g.path);
   li.addEventListener("click", (e) => {
     if (e.target.closest("button")) return;
-    if (e.target.closest(".lib-art") && !(e.metaKey || e.ctrlKey || e.shiftKey)) { open(); return; }
+    if (e.target.closest(".lib-art") && !(e.metaKey || e.ctrlKey || e.shiftKey)) { playGame(g.path); return; }
     e.preventDefault();
     pickRow(g, e);
   });
@@ -235,12 +310,72 @@ function libRow(g, showSystem) {
   li.addEventListener("keydown", (e) => {
     if (e.key === "Enter") open();
     else if (e.key === " ") { e.preventDefault(); pickRow(g, { metaKey: true }); }
+    else if ((e.key === "ArrowRight") !== libOpen.has(g.path) && (e.key === "ArrowRight" || e.key === "ArrowLeft") && g.tracks) { e.preventDefault(); toggleTracks(g); }
     else if (e.key === "ArrowDown" && li.nextElementSibling) { e.preventDefault(); li.nextElementSibling.focus(); }
     else if (e.key === "ArrowUp" && li.previousElementSibling) { e.preventDefault(); li.previousElementSibling.focus(); }
   });
   li.addEventListener("contextmenu", (e) => {
     e.preventDefault();
     // Right-click on one of several chosen games acts on all of them.
+    if (libSel.has(g.path) && libSel.size > 1) chosenMenu(li);
+    else rowMenu(li, g);
+  });
+  return li;
+}
+
+// A game in the grid: its box art (or a stand-in), name and size. A click chooses it;
+// the play button on the art opens it.
+function libCard(g) {
+  const li = el("li", libSel.has(g.path) ? "lib-card selected" : "lib-card");
+  li.dataset.path = g.path;
+  li.setAttribute("aria-selected", String(libSel.has(g.path)));
+  li.tabIndex = 0;
+  li.title = g.path;
+  const cover = el("div", `card-art art sys-${g.system}`);
+  const stand = el("div", "card-stand");
+  stand.append(systemBadge(g.system), el("div", "card-stand-name", g.title));
+  cover.append(stand);
+  lazyArt(cover, g.system, g.title, g.path, embeddedArt(g));
+  const play = el("button", "card-play");
+  play.innerHTML = PLAY_ICON;
+  play.title = "Play this game's music";
+  play.setAttribute("aria-label", `Play ${g.title}'s music in the Player`);
+  play.tabIndex = -1;
+  play.addEventListener("click", (e) => { e.stopPropagation(); playGame(g.path); });
+  const more = iconButton("More", MORE_ICON, (e) => { if (e) e.stopPropagation(); rowMenu(more, g); });
+  more.classList.add("card-more");
+  more.tabIndex = -1;
+  const c = checkState(g);
+  if (c) {
+    const mark = el("div", `card-check ${c.ok ? "ok" : "bad"}`, c.ok ? "✓" : "✗");
+    mark.title = c.ok ? "Every file checks out" : `Damaged: ${c.message}`;
+    cover.append(mark);
+  }
+  cover.append(play, more);
+  const name = el("div", "card-name", g.title);
+  const sub = el("div", "card-sub");
+  sub.append(bytes(g.bytes));
+  if (g.originalBytes > g.bytes) sub.append(" · ", el("span", "saving", saving(g.originalBytes, g.bytes)));
+  li.append(cover, name, sub);
+  li.addEventListener("click", (e) => {
+    if (e.target.closest("button")) return;
+    e.preventDefault();
+    pickRow(g, e);
+  });
+  li.addEventListener("dblclick", (e) => { if (!e.target.closest("button")) openHiveInPlayer(g.path); });
+  li.addEventListener("mousedown", (e) => { if (e.shiftKey) e.preventDefault(); });
+  li.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") { openHiveInPlayer(g.path); return; }
+    if (e.key === " ") { e.preventDefault(); pickRow(g, { metaKey: true }); return; }
+    const cards = [...document.querySelectorAll("#library-list .lib-card")];
+    const i = cards.indexOf(li);
+    // Cards in the same row share a top edge: that's how many go across.
+    const across = cards.filter((x) => x.offsetTop === cards[0].offsetTop).length || 1;
+    const step = { ArrowRight: 1, ArrowLeft: -1, ArrowDown: across, ArrowUp: -across }[e.key];
+    if (step && cards[i + step]) { e.preventDefault(); cards[i + step].focus(); }
+  });
+  li.addEventListener("contextmenu", (e) => {
+    e.preventDefault();
     if (libSel.has(g.path) && libSel.size > 1) chosenMenu(li);
     else rowMenu(li, g);
   });
@@ -259,10 +394,13 @@ function chosenMenu(anchor) {
 
 function rowMenu(anchor, g) {
   showMenu(anchor, [
+    { label: "Play", action: () => playGame(g.path) },
     { label: "Open in the Player", action: () => openHiveInPlayer(g.path) },
-    { label: "Change box art…", action: () => changeArt(g.system, g.title) },
+    { label: "Info…", action: () => infoDialog(g.path) },
+    { label: "Add to playlist…", action: () => addGameToPlaylist(anchor, g) },
+    { label: "Change box art…", action: () => changeArt(g.system, g.title, /\.hive$/i.test(g.path) ? g.path : null) },
     { label: "Check this file", action: () => checkAll([g]) },
-    { label: "Send to device…", action: () => sendDialog([g]) },
+    { label: "Send to device…", disabled: !/\.hive$/i.test(g.path), action: () => sendDialog([g]) },
     { label: "Show in Finder", action: () => reveal(g.path) },
   ]);
 }
@@ -437,15 +575,20 @@ const artObserver = "IntersectionObserver" in window ? new IntersectionObserver(
   for (const s of seen) {
     if (!s.isIntersecting) continue;
     artObserver.unobserve(s.target);
-    fillArt(s.target, s.target.dataset.system, s.target.dataset.title);
+    const d = s.target.dataset;
+    fillGameArt(s.target, d.system, d.title, d.path || null, d.embedded === "1");
   }
 }, { rootMargin: "200px" }) : null;
-function lazyArt(box, system, title) {
+// `path` and `embedded`: a .hive that holds its own box art shows that.
+function lazyArt(box, system, title, path, embedded) {
   if (!settings.boxArt) return;
   box.dataset.system = system;
   box.dataset.title = title;
-  if (artObserver) artObserver.observe(box); else fillArt(box, system, title);
+  if (path) box.dataset.path = path;
+  box.dataset.embedded = embedded ? "1" : "";
+  if (artObserver) artObserver.observe(box); else fillGameArt(box, system, title, path, embedded);
 }
+const embeddedArt = (g) => !!(g.pictures && g.pictures.includes("boxart"));
 
 function forgetArt(key) {
   artUrls.delete(key);
@@ -453,7 +596,9 @@ function forgetArt(key) {
 }
 
 // Choosing a game's art: libretro's best guesses or a search, a picture file, or none.
-function changeArt(system, title) {
+// With `hivePath` (a .hive), the choice is also stored in the file, with the title screen
+// and screenshot of the same libretro name.
+function changeArt(system, title, hivePath) {
   const key = artKey(system, title);
   let picked = null; // { name } | { file }
   openModal((m) => {
@@ -522,6 +667,10 @@ function changeArt(system, title) {
       forgetArt(key);
       closeModal();
       if (currentView === "library") renderLibrary(); else renderPlayerContent();
+      if (!hivePath) return;
+      if (choice.name) fetchPictures(hivePath, choice.name).then(() => infoDialog(hivePath));
+      else if (choice.file) changePictures(hivePath, "Storing the picture", () => invoke("media_set_file", { path: hivePath, kind: "boxart", file: choice.file })).then(() => infoDialog(hivePath));
+      else if (choice.none) removePictures(hivePath, ["boxart"]).then(() => infoDialog(hivePath));
     };
     none.addEventListener("click", () => done({ none: true }));
     cancel.addEventListener("click", closeModal);
@@ -537,6 +686,8 @@ function changeArt(system, title) {
 // Games go into <device folder>/<system folder> (Settings), e.g. roms/segacd on a
 // Knulli or Batocera card, with box art and gamelist.xml entries if wanted.
 function sendDialog(games) {
+  games = games.filter((g) => /\.hive$/i.test(g.path)); // a .chd isn't for the Beehive cores
+  if (!games.length) { toast("Only .hive files can be sent to a device."); return; }
   let root = settings.deviceRoot;
   let withArt = settings.deviceArt;
   const ticked = new Set(games.map((g) => g.path));
@@ -653,7 +804,7 @@ $("sel-check").addEventListener("click", () => checkAll(selectedEntries()));
 $("sel-trash").addEventListener("click", () => trashChosen(selectedEntries()));
 $("sel-clear").addEventListener("click", clearSelection);
 // A click on empty space in the list lets go of the chosen games.
-$("view-library").addEventListener("click", (e) => { if (!e.target.closest(".lib-row, button, a, input, select, label, .sel-bar, .chip")) clearSelection(); });
+$("view-library").addEventListener("click", (e) => { if (!e.target.closest(".lib-row, .lib-card, button, a, input, select, label, .sel-bar, .chip")) clearSelection(); });
 document.addEventListener("keydown", (e) => {
   if (currentView !== "library" || !$("modal-veil").classList.contains("hidden")) return;
   const t = e.target;
@@ -669,6 +820,9 @@ document.addEventListener("keydown", (e) => {
 $("library-add").addEventListener("click", addLibraryFolder);
 $("library-rescan").addEventListener("click", scanLibrary);
 $("library-filter").addEventListener("input", renderLibrary);
+for (const [id, v] of [["library-as-list", "list"], ["library-as-grid", "grid"]]) {
+  $(id).addEventListener("click", () => { if (settings.libraryView !== v) { saveSetting("libraryView", v); renderLibrary(); } });
+}
 $("library-sort").addEventListener("change", (e) => { saveSetting("librarySort", e.target.value); renderLibrary(); });
 $("library-more").addEventListener("click", (e) => {
   e.stopPropagation();

@@ -603,6 +603,7 @@ fn pack_inner(
             end: game.toc.end,
         }),
         tracks: encoded.iter().map(|t| t.entry.clone()).collect(),
+        media: Media::default(),
     };
     manifest.validate()?;
 

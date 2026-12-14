@@ -7,6 +7,7 @@
 
 mod art;
 mod device;
+mod discs;
 
 use beehive::discgame::DiscGame;
 use beehive::game::{find_games, open_any_file, Game};
@@ -61,8 +62,10 @@ struct AppState {
     /// that the window hasn't taken yet.
     opened: Mutex<Vec<String>>,
     /// Tracks the player has open, by id.
-    streams: Mutex<HashMap<u32, Arc<Mutex<beehive::hive::TrackStream>>>>,
+    streams: Mutex<HashMap<u32, Arc<Mutex<discs::PlayStream>>>>,
     next_stream: std::sync::atomic::AtomicU32,
+    /// Settings: don't put box art and screenshots into new `.hive` files.
+    no_media: AtomicBool,
 }
 
 #[derive(Default)]
@@ -445,6 +448,7 @@ async fn pack_game(
     }
     let cancel = Arc::new(AtomicBool::new(false));
     state.cancels.lock().unwrap().insert(id, cancel.clone());
+    let app_for_media = app.clone();
 
     let outcome = tauri::async_runtime::spawn_blocking(move || {
         let preset = preset_for(&game, preset);
@@ -478,6 +482,13 @@ async fn pack_game(
     .await
     .map_err(|e| e.to_string());
     state.cancels.lock().unwrap().remove(&id);
+    // A new .hive gets its box art and screenshots in the background (Settings can turn
+    // this off); the window hears "media-added" when they're in.
+    if let Ok(GameOutcome::Done { output, .. }) = &outcome {
+        if output.to_ascii_lowercase().ends_with(".hive") && !state.no_media.load(Ordering::Relaxed) {
+            discs::embed_in_background(app_for_media, PathBuf::from(output));
+        }
+    }
     outcome
 }
 
@@ -555,6 +566,9 @@ struct CheckResult {
 async fn check_hive(path: String) -> Result<CheckResult, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let p = Path::new(&path);
+        if discs::is_chd(p) {
+            return discs::check_chd(p);
+        }
         let m = beehive::verify::verify(p).map_err(|e| format!("{e:#}"))?;
         let mut codecs: Vec<&str> = m.tracks.iter().map(|t| t.codec.extension()).collect();
         codecs.sort();
@@ -615,6 +629,12 @@ struct HiveInfo {
     parts: Vec<HivePart>,
     /// Music, in seconds.
     seconds: f64,
+    /// "hive" or "chd".
+    kind: &'static str,
+    /// The pictures and facts stored in a `.hive` (none in a `.chd`).
+    media: discs::MediaView,
+    /// Everything else worth knowing about the file, for its Info panel.
+    facts: Vec<discs::Fact>,
 }
 
 fn system_id(s: System) -> &'static str {
@@ -638,6 +658,9 @@ fn track_seconds(m: &Manifest) -> f64 {
 }
 
 fn hive_info(path: &Path) -> anyhow::Result<HiveInfo> {
+    if discs::is_chd(path) {
+        return discs::chd_info(path);
+    }
     let m = beehive::hive::manifest(path)?;
     let sizes: HashMap<String, u64> = beehive::hive::entry_sizes(path)?.into_iter().collect();
     let entry = |e: &str| sizes.get(e).copied().unwrap_or(0);
@@ -707,6 +730,9 @@ fn hive_info(path: &Path) -> anyhow::Result<HiveInfo> {
         seconds: track_seconds(&m),
         tracks,
         parts,
+        kind: "hive",
+        media: discs::media_view(&m),
+        facts: discs::hive_facts(&m, &sizes),
     })
 }
 
@@ -732,7 +758,7 @@ struct OpenedTrack {
 #[tauri::command]
 async fn track_open(state: State<'_, AppState>, path: String, number: u16) -> Result<OpenedTrack, String> {
     let stream = tauri::async_runtime::spawn_blocking(move || {
-        beehive::hive::TrackStream::open(Path::new(&path), number).map_err(|e| format!("{e:#}"))
+        discs::PlayStream::open(Path::new(&path), number).map_err(|e| format!("{e:#}"))
     })
     .await
     .map_err(|e| e.to_string())??;
@@ -804,8 +830,11 @@ struct LibraryEntry {
     /// About how big the game is uncompressed (ROM, data, disc and music as plain
     /// samples), for what compressing saved.
     original_bytes: u64,
-    /// "ogg", "flac" or "pcm" (the first track's), or "" with no music.
+    /// "ogg", "flac" or "pcm" (the first track's), "cd" for a `.chd`, or "" with no music.
     codec: String,
+    /// The pictures a `.hive` holds ("boxart", "title_screen", "screenshot").
+    #[serde(default)]
+    pictures: Vec<String>,
 }
 
 fn modified_secs(m: &std::fs::Metadata) -> u64 {
@@ -813,6 +842,9 @@ fn modified_secs(m: &std::fs::Metadata) -> u64 {
 }
 
 fn library_entry(p: &Path, meta: &std::fs::Metadata) -> Option<LibraryEntry> {
+    if discs::is_chd(p) {
+        return discs::chd_library_entry(p, meta);
+    }
     let (mut zip, m) = beehive::verify::open(p).ok()?;
     let rom = m.rom.as_ref().and_then(|r| zip.by_name(&r.path).ok().map(|e| e.size())).unwrap_or(0);
     let data = m.data.as_ref().map_or(0, |d| d.size);
@@ -830,6 +862,7 @@ fn library_entry(p: &Path, meta: &std::fs::Metadata) -> Option<LibraryEntry> {
         original_bytes: original,
         codec: m.tracks.first().map(|t| t.codec.extension().to_string()).unwrap_or_default(),
         path: p.to_string_lossy().into_owned(),
+        pictures: m.media.files().map(|(k, _)| k.id().to_string()).collect(),
     })
 }
 
@@ -849,7 +882,7 @@ fn scan(folders: &[String], known: &HashMap<String, LibraryEntry>) -> Vec<Librar
                 if depth < 8 {
                     walk(&p, out, depth + 1);
                 }
-            } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("hive")) {
+            } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("hive") || x.eq_ignore_ascii_case("chd")) {
                 out.push(p);
             }
         }
@@ -898,13 +931,14 @@ async fn scan_library(app: AppHandle, folders: Vec<String>) -> Result<Vec<Librar
     .map_err(|e| e.to_string())
 }
 
-/// Moves `.hive` files to the Trash (the duplicate finder). Nothing else is touched.
+/// Moves `.hive` and `.chd` files to the Trash (the duplicate finder). Nothing else is
+/// touched.
 #[tauri::command]
 fn trash_hives(paths: Vec<String>) -> Result<(), String> {
     let files: Vec<PathBuf> = paths.iter().map(PathBuf::from).collect();
-    let not_hive = |p: &&PathBuf| !p.extension().is_some_and(|x| x.eq_ignore_ascii_case("hive")) || !p.is_file();
+    let not_hive = |p: &&PathBuf| !discs::is_game_file(p) || !p.is_file();
     if let Some(p) = files.iter().find(not_hive) {
-        return Err(format!("{} isn't a .hive file", p.display()));
+        return Err(format!("{} isn't a .hive or .chd file", p.display()));
     }
     trash::delete_all(&files).map_err(|e| format!("couldn't move them to the Trash: {e}"))
 }
@@ -1122,7 +1156,7 @@ fn take_opened(state: State<'_, AppState>) -> Vec<String> {
 
 /// The `.hive` files among a command line or the files Finder hands over.
 fn hive_args(args: impl IntoIterator<Item = String>) -> Vec<String> {
-    args.into_iter().filter(|a| a.to_ascii_lowercase().ends_with(".hive") && Path::new(a).is_file()).collect()
+    args.into_iter().filter(|a| discs::is_game_file(Path::new(a)) && Path::new(a).is_file()).collect()
 }
 
 /// Hands opened `.hive` files to the window: now if it's listening, or when it asks.
@@ -1215,6 +1249,11 @@ fn main() {
             art_search,
             art_picture,
             art_bytes,
+            discs::hive_picture,
+            discs::media_fetch,
+            discs::media_set_file,
+            discs::media_remove,
+            discs::set_embed_media,
             export_playlist,
             send_to_device,
             cancel_send,

@@ -24,6 +24,8 @@ const state = {
   history: saved("history", []),
   problems: [],
   preset: saved("preset", "handheld"),
+  // What disc games are made into by default: "hive" or "chd".
+  format: saved("format", "hive"),
   recursive: saved("recursive", false),
   running: false,
   cancelling: false,
@@ -36,12 +38,21 @@ const state = {
 
 function presetOf(item) { return item.preset || state.preset; }
 
+// What a game is made into: its own choice, else the default if the game can be that,
+// else the one thing it can be.
+function formatOf(item) {
+  const f = item.info.formats || ["hive"];
+  if (item.format && f.includes(item.format)) return item.format;
+  return f.includes(state.format) ? state.format : f[0];
+}
+const isChd = (item) => formatOf(item) === "chd";
+
 // The .hive's expected size: the ROM as it is, the data after zstd and the music at
 // this step's bytes per second. Measuring a game replaces its ratio and rates.
 function estimate(info, preset) {
   return Math.round(info.storedBytes + (info.dataBytes || 0) * info.dataRatio + info.audioSeconds * info.audioRates[preset]);
 }
-const estimateOf = (item) => estimate(item.info, presetOf(item));
+const estimateOf = (item) => (isChd(item) ? item.info.chdEstimate : estimate(item.info, presetOf(item)));
 const fixedOf = (info) => Math.round(info.storedBytes + (info.dataBytes || 0) * info.dataRatio);
 
 // Where a game's .hive goes: its system's own folder, or the default.
@@ -53,7 +64,7 @@ async function addPath(path) {
   try {
     const r = await invoke("add_source", { path, recursive: state.recursive });
     for (const info of r.games) {
-      state.queue.push({ id: info.id, info, preset: null, selected: true, open: false, status: "waiting", frac: 0 });
+      state.queue.push({ id: info.id, info, preset: null, format: null, selected: true, open: false, status: "waiting", frac: 0 });
     }
     const known = new Set(state.problems.map((p) => p.path));
     for (const p of r.problems) if (!known.has(p.path)) state.problems.push(p);
@@ -96,7 +107,7 @@ async function pickFiles() {
     title: "Add games: choose any file of each game",
     multiple: true,
     filters: [
-      { name: "Game files", extensions: ["msu", "sfc", "smc", "pcm", "md", "gen", "chd", "cue", "iso", "bin", "wav"] },
+      { name: "Game files", extensions: ["msu", "sfc", "smc", "pcm", "md", "gen", "chd", "cue", "iso", "gdi", "bin", "raw", "wav"] },
       { name: "All files", extensions: ["*"] },
     ],
   });
@@ -104,13 +115,36 @@ async function pickFiles() {
 }
 
 async function pickDest() {
-  const path = await T.dialog.open({ directory: true, title: "Save .hive files to", defaultPath: settings.dest || undefined });
-  if (path) {
-    saveSetting("dest", path);
-    saveSetting("destChosen", true);
-    renderCompress();
-    if (viewHooks.settingsRefresh) viewHooks.settingsRefresh();
-  }
+  const path = await T.dialog.open({ directory: true, title: "Save compressed games to", defaultPath: settings.dest || undefined });
+  if (!path) return;
+  saveSetting("dest", path);
+  saveSetting("destChosen", true);
+  // Systems with a folder of their own (Settings) would still go there: a folder picked
+  // here is meant for every game, so ask before keeping those.
+  const own = [...SYSTEM_ORDER, ...CHD_SYSTEMS].filter((k) => settings.systemDest[k]);
+  if (own.length && await askOneFolder(path, own)) saveSetting("systemDest", {});
+  renderCompress();
+  if (viewHooks.settingsRefresh) viewHooks.settingsRefresh();
+}
+
+// Resolves true to save every game to `path`, false to keep the systems' own folders.
+function askOneFolder(path, own) {
+  return new Promise((resolve) => {
+    openModal((m) => {
+      m.append(el("h2", null, "Save every game here?"));
+      m.append(el("p", null, `Some systems have a folder of their own in Settings, so their games wouldn't go to ${baseName(path) || path}:`));
+      const ul = el("ul", "small-list");
+      for (const k of own) ul.append(el("li", null, `${SYSTEMS[k]} → ${settings.systemDest[k]}`));
+      m.append(ul);
+      const row = el("div", "modal-actions");
+      const keep = el("button", null, "Keep their own folders");
+      const all = el("button", "primary", "Save every game here");
+      keep.addEventListener("click", () => { closeModal(); resolve(false); });
+      all.addEventListener("click", () => { closeModal(); resolve(true); });
+      row.append(keep, all);
+      m.append(row);
+    }, false);
+  });
 }
 
 // ---------- removing, and undoing it ----------
@@ -203,7 +237,7 @@ function saveQueue() {
   clearTimeout(saveTimer);
   saveTimer = setTimeout(() => {
     save("queue", state.queue.map((i) => ({
-      info: i.info, preset: i.preset, selected: i.selected,
+      info: i.info, preset: i.preset, format: i.format || null, selected: i.selected,
       status: i.status === "failed" ? "failed" : "waiting", message: i.status === "failed" ? i.message : null,
     })));
   }, 400);
@@ -240,7 +274,7 @@ async function restoreQueue() {
   const kept = saved("queue", []);
   if (!kept.length) return;
   state.queue = kept.filter((k) => k.info && k.info.audioRates).map((k) => ({
-    id: null, info: k.info, preset: k.preset, selected: k.selected !== false, open: false,
+    id: null, info: k.info, preset: k.preset, format: k.format || null, selected: k.selected !== false, open: false,
     status: k.status, message: k.message, frac: 0, checking: true,
   }));
   renderCompress();
@@ -275,7 +309,7 @@ async function copyDetails(d) {
     `Beehive ${version}`.trim(),
     `Game: ${d.name}`,
     `File: ${d.path}`,
-    `Quality: ${stepName(d.preset)}`,
+    d.format === "chd" ? "Making: .chd" : `Quality: ${stepName(d.preset)}`,
     `Error: ${d.message}`,
   ].join("\n"));
 }
@@ -339,15 +373,15 @@ function historyRow(h) {
   info.append(size);
   li.append(info);
 
-  li.append(el("div", "quality-cell", stepName(h.preset)));
+  li.append(el("div", "quality-cell", h.format === "chd" ? ".chd" : stepName(h.preset)));
   const st = el("div", "status done", "Done");
   st.append(el("div", "status-sub", `in ${duration(h.seconds)}`));
   li.append(st);
 
   const actions = el("div", "actions");
-  actions.append(iconButton("Play in Beehive", PLAY_ICON, () => openHiveInPlayer(h.output)));
+  if (h.format !== "chd") actions.append(iconButton("Play in Beehive", PLAY_ICON, () => openHiveInPlayer(h.output)));
   actions.append(iconButton("Show in Finder", FOLDER_ICON, () => reveal(h.output)));
-  actions.append(iconButton("Remove from the list (the .hive stays)", "×", () => removeHistory(h)));
+  actions.append(iconButton(`Remove from the list (the ${h.format === "chd" ? ".chd" : ".hive"} stays)`, "×", () => removeHistory(h)));
   li.append(actions);
   li.title = h.output;
   return li;
@@ -391,7 +425,10 @@ function itemRow(item) {
   li.append(info);
   li.title = g.path;
 
-  li.append(qualityMenu(item));
+  const choice = el("div", "choice-cell");
+  choice.append(formatMenu(item));
+  if (!isChd(item)) choice.append(qualityMenu(item));
+  li.append(choice);
   li.append(statusCell(item));
 
   const actions = el("div", "actions");
@@ -406,9 +443,17 @@ function itemRow(item) {
       item.status = "waiting"; item.message = null; item.selected = true; renderCompress();
     });
     const copy = el("button", "link", "Copy details");
-    copy.addEventListener("click", () => copyDetails({ name: g.name, path: g.path, preset: presetOf(item), message: item.message }));
+    copy.addEventListener("click", () => copyDetails({ name: g.name, path: g.path, preset: presetOf(item), format: formatOf(item), message: item.message }));
     err.append(" ", again, copy);
     li.append(err);
+  }
+  if (item.status === "waiting" && item.existing) {
+    const note = el("div", "game-note");
+    note.append(`Not compressed: there's already a file at ${item.existing}. `);
+    const show = el("button", "link", "Show in Finder");
+    show.addEventListener("click", () => reveal(item.existing));
+    note.append(show);
+    li.append(note);
   }
   if (item.open) li.append(details(item));
   return li;
@@ -416,6 +461,7 @@ function itemRow(item) {
 
 // What's in the original, and what compressing should make of it.
 function details(item) {
+  if (isChd(item)) return chdDetails(item);
   const g = item.info;
   const box = el("div", "game-details");
   const p = presetOf(item);
@@ -517,6 +563,59 @@ function details(item) {
   return box;
 }
 
+// A game made into a .chd: the whole disc, lossless; only its size changes.
+function chdDetails(item) {
+  const g = item.info;
+  const box = el("div", "game-details");
+  const est = el("table", "est");
+  const tr = el("tr", "total");
+  tr.append(el("td", null, "CD image → .chd"), el("td", "num", bytes(g.sourceBytes)), el("td", "arrow", "→"),
+    el("td", "num", `about ${bytes(g.chdEstimate)}`), el("td", "saving", saving(g.sourceBytes, g.chdEstimate)));
+  est.append(tr);
+  box.append(est);
+  const rom = g.system === "megadrive" ? " The game's ROM is copied beside it, with the same name." : "";
+  box.append(el("p", "muted small",
+    `Every sector and audio track is kept exactly (chdman-compatible CHD v5), so any emulator that reads CHD files plays it. The size is a rough guess.${rom}`));
+  const files = el("details", "file-list");
+  files.append(el("summary", null, `${plural(g.files.length, "file")} in ${g.folder}`));
+  const ul = el("ul");
+  for (const f of g.files) {
+    const li = el("li");
+    li.append(el("span", "file-name", f.name), el("span", "muted", f.kind), el("span", "num", bytes(f.bytes)));
+    ul.append(li);
+  }
+  files.append(ul);
+  box.append(files);
+  return box;
+}
+
+// Each waiting game can be made into its own kind of file; "Default" follows the Make
+// choice. A game that can only be one kind says so.
+function formatMenu(item) {
+  const f = item.info.formats || ["hive"];
+  if (f.length < 2) {
+    const only = el("div", "format-only", f[0] === "chd" ? ".chd only" : ".hive");
+    only.title = f[0] === "chd"
+      ? `${SYSTEMS[item.info.system] || "This"} discs are made into a .chd (no Beehive core plays them from a .hive)`
+      : item.info.system === "snes" ? "SNES MSU-1 games are made into a .hive" : "This game is a .chd already, so it can only become a .hive";
+    return only;
+  }
+  const sel = el("select", "quality-menu format-menu");
+  sel.setAttribute("aria-label", `What to make of ${item.info.name}`);
+  const def = el("option", null, `Default (.${f.includes(state.format) ? state.format : f[0]})`);
+  def.value = "";
+  sel.append(def);
+  for (const x of f) {
+    const o = el("option", null, `.${x}`);
+    o.value = x;
+    sel.append(o);
+  }
+  sel.value = item.format || "";
+  sel.disabled = item.status === "packing";
+  sel.addEventListener("change", () => { item.format = sel.value || null; saveQueue(); renderCompress(); });
+  return sel;
+}
+
 // Each waiting game can have its own quality; "Default" follows the slider.
 function qualityMenu(item) {
   const sel = el("select", "quality-menu");
@@ -540,7 +639,7 @@ function statusCell(item) {
   const cell = el("div", `status ${item.status}`);
   switch (item.status) {
     case "waiting":
-      cell.textContent = !item.selected ? "Not this run" : item.cancelled ? "Waiting (stopped)" : "Waiting";
+      cell.textContent = !item.selected ? "Not this run" : item.existing ? "Skipped: already there" : item.cancelled ? "Waiting (stopped)" : "Waiting";
       break;
     case "packing": {
       cell.textContent = item.text || "Starting…";
@@ -572,6 +671,8 @@ function renderProblems() {
 }
 
 function renderQuality() {
+  $("make-hive").checked = state.format !== "chd";
+  $("make-chd").checked = state.format === "chd";
   const i = Math.max(0, STEPS.findIndex((s) => s.id === state.preset));
   $("quality").value = String(i);
   $("quality-name").textContent = STEPS[i].name;
@@ -582,10 +683,20 @@ function renderQuality() {
   const w = toDo();
   const est = w.reduce((s, item) => s + estimateOf(item), 0);
   $("quality-estimate").textContent = w.length ? `${plural(w.length, "game")} → about ${bytes(est)}` : "";
-  $("dest-path").textContent = settings.dest ? pathText(settings.dest) : "Choose a folder";
-  $("dest-path").title = settings.dest || "";
-  const own = Object.keys(settings.systemDest).filter((k) => settings.systemDest[k]).map((k) => SYSTEMS[k]);
-  $("dest-note").textContent = own.length ? `${own.join(", ")} games go to their own folders (Settings).` : "";
+  // The folder's name, its full path on hover.
+  $("dest-path").textContent = settings.dest ? (baseName(settings.dest) || settings.dest) : "Choose a folder";
+  $("pick-dest").title = settings.dest ? `${pathText(settings.dest)} — click to choose another folder` : "Choose where compressed games are saved";
+  $("pick-dest").classList.toggle("unset", !settings.dest);
+  // Say plainly when queued games go somewhere else (a system's own folder from Settings).
+  const elsewhere = [...new Set(toDo().map((i) => i.info.system).filter((k) => settings.systemDest[k]))];
+  const note = $("dest-note");
+  note.replaceChildren();
+  if (elsewhere.length) {
+    note.append(`${elsewhere.map((k) => `${SYSTEMS[k]} → ${baseName(settings.systemDest[k])}`).join(", ")} (own folder${elsewhere.length > 1 ? "s" : ""}) · `);
+    const one = el("button", "link", "use this folder for all");
+    one.addEventListener("click", () => { saveSetting("systemDest", {}); renderCompress(); if (viewHooks.settingsRefresh) viewHooks.settingsRefresh(); });
+    note.append(one);
+  }
 }
 
 function renderFooter() {
@@ -629,7 +740,15 @@ function renderFooter() {
 
 // ---------- compressing ----------
 
-function fraction(p, hasData) {
+function fraction(p, hasData, chd) {
+  if (chd) {
+    switch (p.kind) {
+      case "found": return 0.02;
+      case "data": return 0.02 + 0.83 * (p.total ? p.done / p.total : 1);
+      case "verifying": return 0.86;
+      default: return null;
+    }
+  }
   switch (p.kind) {
     case "found": return 0.02;
     case "track": return 0.02 + (hasData ? 0.68 : 0.88) * (p.done / p.total);
@@ -640,7 +759,8 @@ function fraction(p, hasData) {
   }
 }
 
-function stepText(p) {
+function stepText(p, chd) {
+  if (chd && p.kind === "data") return `Compressing ${Math.round((p.total ? p.done / p.total : 1) * 100)}%`;
   switch (p.kind) {
     case "track": return `Track ${p.done}/${p.total}`;
     case "data": return `Data ${Math.round((p.total ? p.done / p.total : 1) * 100)}%`;
@@ -672,26 +792,84 @@ function updateRunText() {
 T.event.listen("progress", ({ payload }) => {
   const item = state.queue.find((i) => i.id === payload.id);
   if (!item || item.status !== "packing") return;
-  const f = fraction(payload.progress, item.info.dataBytes !== null);
+  const chd = item.making === "chd";
+  const f = fraction(payload.progress, item.info.dataBytes !== null, chd);
   if (f !== null) item.frac = Math.max(item.frac, f);
-  const t = stepText(payload.progress);
+  const t = stepText(payload.progress, chd);
   if (t) item.text = t;
   renderCompress();
 });
+
+// A .hive (or .chd) of this game is already where it would be saved: replace it, keep both, or skip
+// this game (it stays in the queue). Resolves "replace", "both" or "skip".
+function askExists(item, path) {
+  return new Promise((resolve) => {
+    openModal((m) => {
+      m.append(el("h2", null, "This game is already compressed"));
+      m.append(el("p", null, `There's already a ${path.toLowerCase().endsWith(".chd") ? ".chd" : ".hive"} for ${item.info.name} at:`));
+      const where = el("div", "path-row");
+      where.append(el("span", "path", pathText(path)));
+      const show = el("button", "small", "Show in Finder");
+      show.addEventListener("click", () => reveal(path));
+      where.append(show);
+      m.append(where);
+      const own = settings.systemDest[item.info.system];
+      if (own && settings.dest && own !== settings.dest) {
+        m.append(el("p", "muted small", `${SYSTEMS[item.info.system]} games are saved to their own folder, set in Settings, rather than ${pathText(settings.dest)}.`));
+      }
+      const allRow = el("label", "check-line");
+      const all = el("input");
+      all.type = "checkbox";
+      allRow.append(all, " Do the same for other games already there");
+      m.append(allRow);
+      const row = el("div", "modal-actions");
+      const pick = (answer) => {
+        if (all.checked) state.run.existsAnswer = answer;
+        closeModal();
+        resolve(answer);
+      };
+      const skip = el("button", null, "Skip this game");
+      const both = el("button", null, "Keep both");
+      both.title = "Saves the new one with (2) after its name";
+      if (own && settings.dest && own !== settings.dest) {
+        const there = el("button", null, `Save to ${baseName(settings.dest) || settings.dest} instead`);
+        there.title = `Saves ${SYSTEMS[item.info.system]} games to ${settings.dest} from now on`;
+        there.addEventListener("click", () => {
+          const next = { ...settings.systemDest };
+          delete next[item.info.system];
+          saveSetting("systemDest", next);
+          if (viewHooks.settingsRefresh) viewHooks.settingsRefresh();
+          closeModal();
+          resolve("elsewhere");
+        });
+        row.append(there);
+      }
+      const replace = el("button", "primary", "Replace it");
+      skip.addEventListener("click", () => pick("skip"));
+      both.addEventListener("click", () => pick("both"));
+      replace.addEventListener("click", () => pick("replace"));
+      row.append(skip, both, replace);
+      m.append(row);
+    }, false);
+  });
+}
 
 async function packOne(item) {
   item.status = "packing";
   item.frac = 0;
   item.text = "Starting";
   item.cancelled = false;
+  // Fixed for this game's run, whatever the menus say meanwhile.
+  const format = formatOf(item);
+  item.making = format;
   renderCompress();
-  const row = { name: item.info.name, system: item.info.system, originalBytes: item.info.sourceBytes, path: item.info.path, preset: presetOf(item) };
+  const row = { name: item.info.name, system: item.info.system, originalBytes: item.info.sourceBytes, path: item.info.path, preset: presetOf(item), format };
   state.run.rows.push(row);
   let plan;
   try {
     // One game at a time picks its file name, so two games never get the same one.
     const lock = state.run.planLock.then(async () => {
-      const p = await invoke("plan_output", { id: item.id, dest: destFor(item), taken: state.run.taken });
+      const p = await invoke("plan_output", { id: item.id, dest: destFor(item), format, taken: state.run.taken });
       state.run.taken.push(p.output);
       return p;
     });
@@ -703,27 +881,52 @@ async function packOne(item) {
     state.run.failed++;
     return;
   }
-  if (plan.exists) {
-    if (state.run.replace === null) {
-      // Asked once, even with several games finding a file at the same time.
-      if (!state.run.replaceAsk) {
-        state.run.replaceAsk = T.dialog.ask(
-          `A file named “${baseName(plan.output)}” is already in the destination folder. Replace existing .hive files, or skip those games? (This answer holds until the queue stops.)`,
-          { title: "File already exists", kind: "warning", okLabel: "Replace", cancelLabel: "Skip them" },
-        );
-      }
-      state.run.replace = await state.run.replaceAsk;
+  while (plan.exists) {
+    // Asked one game at a time (several workers may find files at once), unless the
+    // answer was given for every game.
+    const ask = state.run.askLock.then(async () => state.run.existsAnswer || await askExists(item, plan.output));
+    state.run.askLock = ask.catch(() => {});
+    const answer = await ask;
+    if (answer === "elsewhere") {
+      // Its system's own folder was dropped: plan again in the folder now used.
+      const lock = state.run.planLock.then(async () => {
+        const p = await invoke("plan_output", { id: item.id, dest: destFor(item), format, taken: state.run.taken });
+        state.run.taken.push(p.output);
+        return p;
+      });
+      state.run.planLock = lock.catch(() => {});
+      plan = await lock;
+      continue;
     }
-    if (!state.run.replace) {
-      item.status = "skipped";
+    if (answer === "skip") {
+      // Not compressed, so it stays in the queue, waiting, with a note saying why.
+      Object.assign(item, { status: "waiting", frac: 0, text: null, existing: plan.output });
+      state.run.skippedNow.add(item);
       Object.assign(row, { status: "skipped", output: plan.output });
       state.run.skipped++;
       return;
     }
+    if (answer === "both") {
+      // The next free name ("Name (2).hive" and so on), handed out under the same lock as
+      // every other name, so two games never get the same one.
+      const first = plan.output;
+      const lock = state.run.planLock.then(async () => {
+        const skip = [first];
+        for (;;) {
+          const p = await invoke("plan_output", { id: item.id, dest: destFor(item), format, taken: [...state.run.taken, ...skip] });
+          if (!p.exists) { state.run.taken.push(p.output); return p; }
+          skip.push(p.output);
+        }
+      });
+      state.run.planLock = lock.catch(() => {});
+      plan = await lock;
+    }
+    break;
   }
+  item.existing = null;
   let r;
   try {
-    r = await invoke("pack_game", { id: item.id, output: plan.output, preset: presetOf(item), trashOriginals: !!settings.trashOriginals });
+    r = await invoke("pack_game", { id: item.id, output: plan.output, preset: presetOf(item), format, trashOriginals: !!settings.trashOriginals });
   } catch (e) {
     r = { status: "failed", message: String(e) };
   }
@@ -731,7 +934,7 @@ async function packOne(item) {
     state.history.push({
       key: item.info.path, name: item.info.name, system: item.info.system, tracks: item.info.tracks,
       output: r.output, originalBytes: r.originalBytes, packedBytes: r.packedBytes,
-      preset: r.preset, seconds: r.seconds, at: Date.now(), trashed: !!r.trashed,
+      preset: r.preset, format: r.format, seconds: r.seconds, at: Date.now(), trashed: !!r.trashed,
     });
     if (r.trashError) toast(`${item.info.name}: ${r.trashError}`, true, 8000);
     save("history", state.history);
@@ -740,7 +943,7 @@ async function packOne(item) {
     state.run.packed++;
     state.run.original += r.originalBytes;
     state.run.packedBytes += r.packedBytes;
-    Object.assign(row, { status: "done", output: r.output, originalBytes: r.originalBytes, packedBytes: r.packedBytes, seconds: r.seconds, preset: r.preset });
+    Object.assign(row, { status: "done", output: r.output, originalBytes: r.originalBytes, packedBytes: r.packedBytes, seconds: r.seconds, preset: r.preset, format: r.format });
   } else if (r.status === "cancelled") {
     Object.assign(item, { status: "waiting", frac: 0, text: null, cancelled: true });
     state.run.rows = state.run.rows.filter((x) => x !== row);
@@ -759,7 +962,7 @@ async function runQueue() {
   state.cancelling = false;
   state.summary = null;
   state.run = {
-    replace: null, replaceAsk: null, planLock: Promise.resolve(), taken: [],
+    existsAnswer: null, askLock: Promise.resolve(), skippedNow: new Set(), planLock: Promise.resolve(), taken: [],
     packed: 0, original: 0, packedBytes: 0, failed: 0, skipped: 0, rows: [], started: Date.now(),
   };
   // Measuring would slow compressing down; and the computer shouldn't sleep meanwhile.
@@ -768,7 +971,7 @@ async function runQueue() {
   renderCompress();
   // A few workers, each taking the next ticked game until none are left or Stop is
   // pressed. (packOne marks its game at once, so two workers never take the same one.)
-  const next = () => state.queue.find((i) => i.status === "waiting" && i.selected && i.id !== null && destFor(i));
+  const next = () => state.queue.find((i) => i.status === "waiting" && i.selected && i.id !== null && destFor(i) && !state.run.skippedNow.has(i));
   const worker = async () => {
     for (;;) {
       if (state.cancelling) return;
@@ -845,7 +1048,7 @@ function showRunSummary(run) {
       if (r.status === "done") {
         tr.append(el("td", "num", bytes(r.packedBytes)), el("td", "num saving", saving(r.originalBytes, r.packedBytes)));
         const a = el("td", "actions");
-        a.append(iconButton("Play in Beehive", PLAY_ICON, () => { closeModal(); openHiveInPlayer(r.output); }));
+        if (r.format !== "chd") a.append(iconButton("Play in Beehive", PLAY_ICON, () => { closeModal(); openHiveInPlayer(r.output); }));
         a.append(iconButton("Show in Finder", FOLDER_ICON, () => reveal(r.output)));
         tr.append(a);
       } else {
@@ -897,6 +1100,15 @@ $("select-all").addEventListener("change", (e) => {
   for (const i of waiting()) if (i.id !== null) i.selected = e.target.checked;
   renderCompress();
 });
+for (const id of ["make-hive", "make-chd"]) {
+  $(id).addEventListener("change", (e) => {
+    if (!e.target.checked) return;
+    state.format = e.target.value;
+    save("format", state.format);
+    state.summary = null;
+    renderCompress();
+  });
+}
 $("quality").addEventListener("input", (e) => {
   state.preset = STEPS[Number(e.target.value)].id;
   save("preset", state.preset);

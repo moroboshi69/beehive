@@ -30,6 +30,91 @@ pub struct Manifest {
     pub disc: Option<DiscEntry>,
     #[serde(default)]
     pub tracks: Vec<TrackEntry>,
+    /// Pictures and facts about the game for frontends (SPEC.md §12). Cores ignore it.
+    #[serde(default, skip_serializing_if = "Media::is_empty")]
+    pub media: Media,
+}
+
+/// Pictures of the game (box art, title screen, in-game screenshot) and what is known
+/// about where they came from. Every part is optional.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Media {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub boxart: Option<MediaFile>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title_screen: Option<MediaFile>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screenshot: Option<MediaFile>,
+    /// The game's name in the database the pictures came from (for libretro-thumbnails,
+    /// its No-Intro or Redump name, such as "Sonic CD (USA)").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Region and other tags of that name ("USA", "Europe", "En,Fr,De", "Disc 1"...).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+    /// Where the pictures came from, such as "libretro-thumbnails".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    /// When they were added (UTC, ISO 8601).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated: Option<String>,
+}
+
+/// One picture in the pack.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MediaFile {
+    pub path: String,
+    pub sha1: String,
+    /// Where this picture came from: a URL, or "file" for one the user chose.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+}
+
+/// The kinds of picture a pack can hold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MediaKind {
+    Boxart,
+    TitleScreen,
+    Screenshot,
+}
+
+impl MediaKind {
+    pub const ALL: [MediaKind; 3] = [MediaKind::Boxart, MediaKind::TitleScreen, MediaKind::Screenshot];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            MediaKind::Boxart => "boxart",
+            MediaKind::TitleScreen => "title_screen",
+            MediaKind::Screenshot => "screenshot",
+        }
+    }
+}
+
+impl Media {
+    pub fn is_empty(&self) -> bool {
+        *self == Media::default()
+    }
+
+    pub fn get(&self, kind: MediaKind) -> Option<&MediaFile> {
+        match kind {
+            MediaKind::Boxart => self.boxart.as_ref(),
+            MediaKind::TitleScreen => self.title_screen.as_ref(),
+            MediaKind::Screenshot => self.screenshot.as_ref(),
+        }
+    }
+
+    pub fn slot(&mut self, kind: MediaKind) -> &mut Option<MediaFile> {
+        match kind {
+            MediaKind::Boxart => &mut self.boxart,
+            MediaKind::TitleScreen => &mut self.title_screen,
+            MediaKind::Screenshot => &mut self.screenshot,
+        }
+    }
+
+    pub fn files(&self) -> impl Iterator<Item = (MediaKind, &MediaFile)> {
+        MediaKind::ALL.into_iter().filter_map(|k| self.get(k).map(|f| (k, f)))
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -358,5 +443,6 @@ impl Manifest {
                     .map(|x| x.path.as_str()),
             )
             .chain(self.tracks.iter().map(|t| t.path.as_str()))
+            .chain(self.media.files().map(|(_, f)| f.path.as_str()))
     }
 }

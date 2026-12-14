@@ -96,7 +96,7 @@ function remember(info) {
 // ---------- opening a .hive ----------
 
 async function chooseHive() {
-  const path = await T.dialog.open({ title: "Open a .hive", filters: [{ name: "Beehive game", extensions: ["hive"] }] });
+  const path = await T.dialog.open({ title: "Open a .hive or .chd", filters: [{ name: "Game (.hive or .chd)", extensions: ["hive", "chd"] }] });
   if (path) openHiveInPlayer(path);
 }
 
@@ -245,14 +245,14 @@ function hiveView(info) {
   const head = el("div", "hive-head");
   const art = el("button", `art clickable sys-${info.system}`);
   art.textContent = SYSTEMS[info.system] || "";
-  art.title = "Change box art…";
+  art.title = info.kind === "hive" ? "Change box art (stored in the .hive)…" : "Change box art…";
   art.setAttribute("aria-label", `Box art for ${info.title}: change it`);
-  art.addEventListener("click", () => changeArt(info.system, info.title));
-  fillArt(art, info.system, info.title);
+  art.addEventListener("click", () => changeArt(info.system, info.title, info.kind === "hive" ? info.path : null));
+  fillGameArt(art, info.system, info.title, info.path, hasBoxart(info));
   const titles = el("div", "hive-titles");
-  titles.append(el("div", "eyebrow", `${SYSTEMS[info.system] || ""} game`));
+  titles.append(el("div", "eyebrow", `${SYSTEMS[info.system] || "CD"} game${info.kind === "chd" ? " · .chd disc image" : ""}`));
   titles.append(el("h2", "hive-title", info.title));
-  const codecs = [...new Set(info.tracks.map((t) => (t.codec === "ogg" ? "Ogg Vorbis" : t.codec.toUpperCase())))].join(", ");
+  const codecs = [...new Set(info.tracks.map((t) => (t.codec === "ogg" ? "Ogg Vorbis" : t.codec === "cd" ? "CD audio" : t.codec.toUpperCase())))].join(", ");
   titles.append(el("div", "muted", [plural(info.tracks.length, "track"), info.tracks.length ? `${duration(info.seconds)} of music` : "", codecs, bytes(info.bytes)].filter(Boolean).join(" · ")));
   const chip = el("div", "check-chip");
   chip.id = "check-chip";
@@ -278,9 +278,14 @@ function hiveView(info) {
   add.addEventListener("click", (e) => { e.stopPropagation(); playlistMenu(add, items); });
   const extract = el("button", null, "Extract…");
   extract.addEventListener("click", () => extractDialog(info));
+  const more = el("button", null, "Info…");
+  more.title = "Pictures, game details and everything about this file";
+  more.addEventListener("click", () => infoDialog(info.path));
   const show = el("button", null, "Show in Finder");
   show.addEventListener("click", () => reveal(info.path));
-  actions.append(playAll, add, extract, show);
+  actions.append(playAll, add, more);
+  if (info.kind === "hive") actions.append(extract);
+  actions.append(show);
   v.append(actions);
 
   if (info.tracks.length) {
@@ -1012,7 +1017,7 @@ function renderSleep() {
   const b = $("tp-sleep");
   const s = player.sleep;
   b.classList.toggle("on", !!s);
-  let t = "Sleep timer";
+  let t = "Sleep timer: pause after a while, after this track or at the end of the list";
   if (s && s.mode === "time") t = `Sleep timer: pausing in ${Math.max(1, Math.ceil((s.at - Date.now()) / 60000))} min`;
   else if (s && s.mode === "track") t = "Sleep timer: after this track";
   else if (s && s.mode === "list") t = "Sleep timer: at the end of the list";
@@ -1134,6 +1139,51 @@ function mediaSession() {
   });
   viewHooks.player = async () => { await refreshMissing(); renderPlayerNav(); renderPlayerContent(); };
 })();
+
+// ---------- hover hints ----------
+
+// Anything with a title shows it in a quick hint of our own after a short pause (the
+// system's tooltip is slow, and doesn't show on every control). The title is taken off
+// while the hint shows, so the system's doesn't show too, and put back afterwards.
+const tip = { el: null, target: null, timer: 0 };
+function hideTip() {
+  clearTimeout(tip.timer);
+  if (tip.target && tip.target.dataset.tip !== undefined) {
+    if (!tip.target.getAttribute("title")) tip.target.setAttribute("title", tip.target.dataset.tip);
+    delete tip.target.dataset.tip;
+  }
+  tip.target = null;
+  if (tip.el) tip.el.classList.add("hidden");
+}
+document.addEventListener("mouseover", (e) => {
+  const t = e.target.closest && e.target.closest("[title]");
+  if (!t || t === tip.target) return;
+  hideTip();
+  const text = t.getAttribute("title");
+  if (!text) return;
+  tip.target = t;
+  t.dataset.tip = text;
+  t.removeAttribute("title");
+  tip.timer = setTimeout(() => {
+    if (tip.target !== t || !document.contains(t)) return;
+    if (!tip.el) { tip.el = el("div", "tip hidden"); tip.el.setAttribute("role", "tooltip"); document.body.append(tip.el); }
+    // Code may have changed the title meanwhile (Play/Pause): show the newest.
+    tip.el.textContent = t.getAttribute("title") || t.dataset.tip;
+    tip.el.classList.remove("hidden");
+    const r = t.getBoundingClientRect(), w = tip.el.offsetWidth, h = tip.el.offsetHeight;
+    let x = Math.min(Math.max(6, r.left + r.width / 2 - w / 2), window.innerWidth - w - 6);
+    let y = r.top - h - 8;
+    if (y < 6) y = r.bottom + 8;
+    tip.el.style.left = `${x}px`;
+    tip.el.style.top = `${y}px`;
+  }, 350);
+});
+document.addEventListener("mouseout", (e) => {
+  if (tip.target && (!e.relatedTarget || !tip.target.contains(e.relatedTarget))) hideTip();
+});
+document.addEventListener("mousedown", hideTip, true);
+document.addEventListener("keydown", hideTip, true);
+window.addEventListener("blur", hideTip);
 
 // ---------- keyboard shortcuts ----------
 

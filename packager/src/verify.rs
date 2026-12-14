@@ -66,6 +66,13 @@ pub fn verify(path: &Path) -> Result<Manifest> {
         }
     }
 
+    for (kind, f) in manifest.media.files() {
+        let bytes = read_entry(&mut zip, &f.path)?;
+        if hex::encode(Sha1::digest(&bytes)) != f.sha1 {
+            bail!("the {} picture doesn't match the manifest", kind.id());
+        }
+    }
+
     for t in &manifest.tracks {
         let bytes = read_entry(&mut zip, &t.path)?;
         let info = audio::decode_check(&bytes, t.codec).with_context(|| format!("track {}", t.number))?;

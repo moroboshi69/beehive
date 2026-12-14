@@ -5,6 +5,7 @@
 
 pub mod audio;
 pub mod cdsector;
+pub mod chd_info;
 pub mod chd_write;
 pub mod disc;
 pub mod discgame;
@@ -12,6 +13,7 @@ pub mod game;
 pub mod hive;
 pub mod manifest;
 pub mod measure;
+pub mod media;
 pub mod msu;
 pub mod pack;
 pub mod seekable;

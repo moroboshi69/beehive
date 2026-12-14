@@ -337,3 +337,34 @@ audio only (Beetle PCE Fast has Tremor, no FLAC decoder). The reader boots the p
 A data track is a PC Engine CD's if the user data of its second sector (sector 1) holds
 `PC Engine CD-ROM SYSTEM` at byte 32. Beehive packs a lone `.chd` as a PC Engine CD when its
 first data track has that text.
+
+## 12. Pictures and game details (`media`)
+
+A pack may carry pictures of its game and what is known about it, for front ends and the
+Beehive app. Emulator cores ignore all of it (§3: unknown fields are skipped, and entries
+not named by fields they read are never opened).
+
+```json
+"media": {
+  "boxart":       { "path": "media/boxart.png",       "sha1": "…", "source": "https://…" },
+  "title_screen": { "path": "media/title_screen.png", "sha1": "…" },
+  "screenshot":   { "path": "media/screenshot.png",   "sha1": "…" },
+  "name": "Sonic CD (USA)",
+  "tags": ["USA"],
+  "source": "libretro-thumbnails",
+  "updated": "2026-12-13T10:00:00Z"
+}
+```
+
+| Field | Rule |
+|---|---|
+| `media` | Optional; absent when empty. |
+| `boxart`, `title_screen`, `screenshot` | Optional, each a picture: `path` names a stored entry under `media/` (`media/<field>.<ext>`, extension `png`, `jpg`, `gif` or `webp` by its contents), `sha1` is the entry's SHA-1, `source` optionally says where it came from (a URL, or `"file"` when a person chose it). |
+| `name` | Optional: the name the game was matched as (a libretro/No-Intro/Redump name). |
+| `tags` | Optional: the bracketed parts of `name` ("USA", "Rev 1", …). |
+| `source`, `updated` | Optional: where the pictures and name came from, and when (ISO 8601 UTC). |
+
+Pictures are stored entries like every other. A tool that changes them rewrites the pack:
+`manifest.json` first, every other entry copied byte for byte (still stored), the pictures
+last; checks the result (the manifest, each copied entry's CRC and size, each picture's
+SHA-1) and only then replaces the old file. `beehive verify` checks every picture's SHA-1.

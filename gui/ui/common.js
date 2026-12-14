@@ -8,8 +8,14 @@ const T = window.__TAURI__;
 const invoke = T.core.invoke;
 const $ = (id) => document.getElementById(id);
 
-const SYSTEMS = { snes: "SNES", megadrive: "Mega Drive", megacd: "Sega CD", pcecd: "PC Engine CD" };
+const SYSTEMS = {
+  snes: "SNES", megadrive: "Mega Drive", megacd: "Sega CD", pcecd: "PC Engine CD",
+  psx: "PlayStation", saturn: "Saturn", dreamcast: "Dreamcast",
+};
+// Systems that .hive files are made for (the library, devices).
 const SYSTEM_ORDER = ["snes", "megadrive", "megacd", "pcecd"];
+// Systems whose discs are only ever made into a .chd.
+const CHD_SYSTEMS = ["psx", "saturn", "dreamcast"];
 
 const saved = (key, fallback) => {
   try { const v = localStorage.getItem(`beehive.${key}`); return v === null ? fallback : JSON.parse(v); } catch { return fallback; }
@@ -31,6 +37,7 @@ const settings = {
   parallel: saved("parallel", 2), // games compressed at once
   trashOriginals: saved("trashOriginals", false),
   librarySort: saved("librarySort", "system"),
+  libraryView: saved("libraryView", "list"),
   boxArt: saved("boxArt", true),
   deviceRoot: saved("deviceRoot", null),
   deviceArt: saved("deviceArt", true),

@@ -380,6 +380,7 @@ fn pack_inner(
         data: data_entry,
         disc: None,
         tracks: encoded.iter().map(|t| t.entry.clone()).collect(),
+        media: Media::default(),
     };
     manifest.validate()?;
 

@@ -28,6 +28,9 @@ pub fn system_repo(system: &str) -> Option<&'static str> {
         "megadrive" => "Sega_-_Mega_Drive_-_Genesis",
         "megacd" => "Sega_-_Mega-CD_-_Sega_CD",
         "pcecd" => "NEC_-_PC_Engine_CD_-_TurboGrafx-CD",
+        "psx" => "Sony_-_PlayStation",
+        "saturn" => "Sega_-_Saturn",
+        "dreamcast" => "Sega_-_Dreamcast",
         _ => return None,
     })
 }
@@ -56,9 +59,37 @@ fn encode(s: &str) -> String {
         .collect()
 }
 
-/// Where a picture file of a system's box art is.
+/// libretro's three kinds of picture, each in its own folder under the same names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Boxart,
+    Title,
+    Snap,
+}
+
+impl Kind {
+    fn folder(self) -> &'static str {
+        match self {
+            Kind::Boxart => "Named_Boxarts",
+            Kind::Title => "Named_Titles",
+            Kind::Snap => "Named_Snaps",
+        }
+    }
+}
+
+/// The address of a picture of `name` (what a `.hive` records as its source).
+pub fn source_url(system: &str, kind: Kind, name: &str) -> Option<String> {
+    Some(picture_url_of(system_repo(system)?, kind, &format!("{}.png", file_name(name))))
+}
+
+/// Where a picture file of a system's box art (or title screen, or screenshot) is.
+pub fn picture_url_of(repo: &str, kind: Kind, file: &str) -> String {
+    format!("{RAW}/{repo}/master/{}/{}", kind.folder(), encode(file))
+}
+
+#[cfg(test)]
 fn picture_url(repo: &str, file: &str) -> String {
-    format!("{RAW}/{repo}/master/Named_Boxarts/{}", encode(file))
+    picture_url_of(repo, Kind::Boxart, file)
 }
 
 /// The box-art names (without `.png`) for a system: from the cache, or fetched.
@@ -245,7 +276,16 @@ pub fn picture_path(cache: &Path, system: &str, name: &str) -> PathBuf {
 
 /// The picture for `name`: from the cache, or fetched.
 pub async fn picture(cache: &Path, system: &str, name: &str) -> Result<PathBuf> {
-    let path = picture_path(cache, system, name);
+    picture_of(cache, system, Kind::Boxart, name).await
+}
+
+/// A picture of any kind for `name`: from the cache, or fetched. Title screens and
+/// screenshots are kept beside the box art, in their own folders.
+pub async fn picture_of(cache: &Path, system: &str, kind: Kind, name: &str) -> Result<PathBuf> {
+    let path = match kind {
+        Kind::Boxart => picture_path(cache, system, name),
+        _ => cache.join(system).join(kind.folder()).join(format!("{}.png", file_name(name))),
+    };
     if path.is_file() {
         return Ok(path);
     }
@@ -256,7 +296,7 @@ pub async fn picture(cache: &Path, system: &str, name: &str) -> Result<PathBuf> 
     // Some names are links to another name's picture: the file holds that name.
     for _ in 0..3 {
         bytes = client
-            .get(picture_url(repo, &file))
+            .get(picture_url_of(repo, kind, &file))
             .send()
             .await
             .and_then(|r| r.error_for_status())

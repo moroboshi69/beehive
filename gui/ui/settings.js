@@ -6,7 +6,7 @@ function renderSettings() {
   $("set-dest").title = settings.dest || "";
   const box = $("system-dests");
   box.replaceChildren();
-  for (const sys of SYSTEM_ORDER) {
+  for (const sys of [...SYSTEM_ORDER, ...CHD_SYSTEMS]) {
     const row = el("div", "setting");
     const label = el("div");
     label.append(el("b", null, `${SYSTEMS[sys]} games`));
@@ -47,6 +47,7 @@ function renderSettings() {
   }
   $("set-updates").checked = settings.autoUpdate;
   $("set-art").checked = !!settings.boxArt;
+  $("set-embed").checked = saved("embedMedia", true);
   $("set-device").textContent = settings.deviceRoot ? pathText(settings.deviceRoot) : "Not chosen yet";
   $("set-device").title = settings.deviceRoot || "";
   const df = $("device-folders");
@@ -170,6 +171,11 @@ T.event.listen("menu", ({ payload }) => {
   }
 });
 
+$("set-embed").addEventListener("change", (e) => {
+  save("embedMedia", e.target.checked);
+  invoke("set_embed_media", { on: e.target.checked }).catch(() => {});
+});
+invoke("set_embed_media", { on: saved("embedMedia", true) }).catch(() => {});
 $("set-art").addEventListener("change", (e) => {
   saveSetting("boxArt", e.target.checked);
   artUrls.clear();

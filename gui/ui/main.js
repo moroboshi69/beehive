@@ -3,13 +3,15 @@
 "use strict";
 
 // Dropping .hive files opens them in the Player; dropping anything else adds games to
-// the Compress queue.
+// the Compress queue. A .chd opens in the Player too, unless the Compress screen is
+// showing (then it's a game to compress).
+const opensInPlayer = (p) => /\.hive$/i.test(p) || (/\.chd$/i.test(p) && currentView !== "compress");
 T.webview.getCurrentWebview().onDragDropEvent(({ payload }) => {
   const veil = $("drag-veil");
   if (payload.type === "enter" || payload.type === "over") {
     const paths = payload.paths || [];
     if (paths.length) {
-      $("drag-text").textContent = paths.every((p) => /\.hive$/i.test(p)) ? "Drop to open in the Player" : "Drop to add to the Compress queue";
+      $("drag-text").textContent = paths.every(opensInPlayer) ? "Drop to open in the Player" : "Drop to add to the Compress queue";
     }
     veil.classList.remove("hidden");
     document.body.classList.add("dragging");
@@ -17,8 +19,8 @@ T.webview.getCurrentWebview().onDragDropEvent(({ payload }) => {
     veil.classList.add("hidden");
     document.body.classList.remove("dragging");
     if (payload.type === "drop" && payload.paths && payload.paths.length) {
-      const hives = payload.paths.filter((p) => /\.hive$/i.test(p));
-      const others = payload.paths.filter((p) => !/\.hive$/i.test(p));
+      const hives = payload.paths.filter(opensInPlayer);
+      const others = payload.paths.filter((p) => !opensInPlayer(p));
       if (others.length) { showView("compress"); addPaths(others); }
       for (const h of hives) openHiveInPlayer(h);
     }
