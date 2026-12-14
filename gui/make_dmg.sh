@@ -11,6 +11,13 @@ stage=$bundle/dmg/stage
 rm -rf "$bundle/dmg"
 mkdir -p "$stage"
 cp -R "$bundle/macos/Beehive.app" "$stage/"
+# Seal the whole bundle with an ad-hoc signature. The build leaves only the binary
+# linker-signed, so the bundle's signature is incomplete, and a Mac that downloads it
+# says Beehive "is damaged". Sealed, it says the developer can't be verified and
+# offers Open Anyway (System Settings > Privacy & Security). No Developer ID here, so
+# it can't be notarized.
+codesign --force --deep --sign - "$stage/Beehive.app"
+codesign --verify --deep --strict "$stage/Beehive.app"
 ln -s /Applications "$stage/Applications"
 hdiutil create -volname Beehive -srcfolder "$stage" -fs HFS+ -format UDZO -ov \
   "$bundle/dmg/Beehive_${version}_$(uname -m).dmg"
