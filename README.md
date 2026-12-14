@@ -16,6 +16,31 @@ MSU-1 packs are often 1–2 GB of uncompressed PCM audio. With lossy audio (Ogg 
 original size. The game itself is unchanged: it still talks to the MSU-1 chip exactly as on
 real hardware, and only the emulator's storage backend is different.
 
+## What MSU-1 is
+
+MSU-1 is an add-on chip for the Super Nintendo that never existed as real hardware in the
+1990s. It was designed in the 2010s by byuu, the author of the bsnes emulator. It gives an
+SNES game two things the console never had: a data file of up to 4 GB that the game can read
+from, and CD-quality streamed music (44.1 kHz, 16-bit stereo). That music can loop and can be
+switched track by track while the game plays.
+
+Fans use it to make enhanced versions of SNES games. Most replace the original music with
+orchestral, arranged or CD soundtracks, and some add video or voice. An MSU-1 game is a
+folder holding:
+
+- the game ROM (`.sfc`), patched to use the chip;
+- an `.msu` data file, which may be empty;
+- one `.pcm` file per music track (`game-1.pcm`, `game-2.pcm`, …). Each is raw,
+  uncompressed audio with a small header that marks its loop point.
+
+Emulators such as bsnes and Snes9x play these games, and so do flash carts on a real SNES
+(the FXPak Pro, formerly SD2SNES). Because the audio is uncompressed, a single game is often
+1–2 GB, which is what Beehive shrinks.
+
+MSU-MD does the same for the Mega Drive / Genesis. The game ROM plays its music from a CD
+image (`.cue`/`.bin` or `.chd`) through the Mega CD's audio, and Beehive packs those games
+too.
+
 ## Status
 
 The packager works, and the emulator core plays `.hive` packs (zstd data, FLAC and Vorbis tracks). Builds for macOS, Windows, ARM64 Linux handhelds and Android come from the fork's CI.
@@ -209,3 +234,19 @@ right-click → Open.
 
 Beehive is for emulators only. Real SNES hardware and FPGA flash carts keep using the
 original uncompressed MSU-1 packs.
+
+## Licence
+
+Beehive (the packager, the desktop app and the `.hive` format in [SPEC.md](SPEC.md)) is
+copyright (c) 2026 Sean B. Moore and released under the [MIT licence](LICENSE): anyone may
+use, change and share it, including in other projects, as long as the copyright notice
+stays with it.
+
+The emulator cores that play `.hive` files are versions of existing emulators, and each
+keeps its original licence, which also covers the Beehive changes in it:
+
+| Core | Based on | Licence |
+|---|---|---|
+| [snes9x-beehive](https://github.com/moroboshi69/snes9x-beehive) | Snes9x | Snes9x licence: free for non-commercial use |
+| [genesis-plus-gx-beehive](https://github.com/moroboshi69/genesis-plus-gx-beehive) | Genesis Plus GX | Genesis Plus GX licence: free for non-commercial use |
+| [beetle-pce-fast-beehive](https://github.com/moroboshi69/beetle-pce-fast-beehive) | Beetle PCE Fast (Mednafen) | GNU GPL version 2 |
