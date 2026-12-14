@@ -39,6 +39,14 @@ enum Command {
         #[arg(long)]
         title: Option<String>,
     },
+    /// Write a CD image (.cue, .iso or Dreamcast .gdi) as a CHD file, like chdman createcd
+    Chd {
+        /// The .cue, .iso or .gdi
+        input: PathBuf,
+        /// Output file (default: <name>.chd next to the input)
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+    },
     /// Check that a .hive file is intact and matches its manifest
     Verify { file: PathBuf },
     /// Show what's inside a .hive file
@@ -70,6 +78,21 @@ fn main() -> Result<()> {
                 report.packed_bytes as f64 * 100.0 / report.original_bytes.max(1) as f64
             );
         }
+        Command::Chd { input, output } => {
+            let output = output.unwrap_or_else(|| input.with_extension("chd"));
+            if output.exists() {
+                anyhow::bail!("{} already exists", output.display());
+            }
+            let toc = beehive::disc::read_image(&input)?;
+            let r = beehive::chd_write::write_chd(&toc, &output, &|_| {}, &std::sync::atomic::AtomicBool::new(false))?;
+            println!(
+                "Wrote {}: {} -> {} ({:.1}% of original), read back and checked",
+                r.output.display(),
+                human(toc.bytes()),
+                human(r.bytes),
+                r.bytes as f64 * 100.0 / toc.bytes().max(1) as f64
+            );
+        }
         Command::Verify { file } => {
             let m = beehive::verify::verify(&file)?;
             println!("OK: {} ({} tracks) verified", m.title.as_deref().unwrap_or("untitled"), m.tracks.len());
@@ -83,6 +106,9 @@ fn main() -> Result<()> {
                 System::Megadrive => "Mega Drive (MSU-MD)",
                 System::Megacd => "Sega CD",
                 System::Pcecd => "PC Engine CD",
+                System::Psx => "PlayStation",
+                System::Saturn => "Saturn",
+                System::Dreamcast => "Dreamcast",
             };
             println!("System:  {system}");
             if let Some(rom) = &m.rom {
@@ -92,7 +118,11 @@ fn main() -> Result<()> {
                 let data = match &d.data {
                     Some(data) => format!(
                         "{} {} sectors of {} bytes{}",
-                        if d.toc.iter().filter(|t| t.kind == beehive::manifest::TocTrackType::Data).count() > 1 { "data tracks" } else { "data track" },
+                        if d.toc.iter().filter(|t| t.kind == beehive::manifest::TocTrackType::Data).count() > 1 {
+                            "data tracks"
+                        } else {
+                            "data track"
+                        },
                         data.sectors,
                         data.sector_size,
                         if data.codec == DataCodec::ZstdSeekable { ", zstd" } else { "" }

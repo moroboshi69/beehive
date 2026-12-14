@@ -5,6 +5,7 @@
 
 pub mod audio;
 pub mod cdsector;
+pub mod chd_write;
 pub mod disc;
 pub mod discgame;
 pub mod game;

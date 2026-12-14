@@ -44,6 +44,12 @@ pub enum System {
     Megacd,
     /// PC Engine CD-ROM² / TurboGrafx-CD: a disc game, no cartridge (SPEC.md §11).
     Pcecd,
+    /// Sony PlayStation: only ever made into a `.chd`, never a `.hive`.
+    Psx,
+    /// Sega Saturn: only ever made into a `.chd`.
+    Saturn,
+    /// Sega Dreamcast (GD-ROM): only ever made into a `.chd`.
+    Dreamcast,
 }
 
 impl System {

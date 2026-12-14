@@ -43,6 +43,7 @@ pub fn measure(game: &Game, cancel: &AtomicBool) -> Result<Measured> {
     let (samples, data, no_flac) = match game {
         Game::Msu1(g) => (msu_sample(g, &check)?, msu_data(g)?, false),
         Game::MsuMd(g) | Game::SegaCd(g) | Game::PceCd(g) => (disc_sample(g, &check)?, disc_data(g, &check)?, true),
+        Game::ChdOnly(g) => anyhow::bail!("{} is only made into a .chd, so there's nothing to measure", g.base_name),
     };
     check()?;
     let seconds = samples.len() as f64 / 2.0 / SAMPLE_RATE as f64;

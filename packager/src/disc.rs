@@ -1,7 +1,7 @@
 //! Reading CD images for disc packs: the table of contents and the tracks' contents.
 //!
-//! Three kinds of image are read: a CHD; a CUE sheet with its BINARY (or MOTOROLA) and
-//! WAVE files; and a lone ISO (one data track). Each is laid out as the CHD that chdman
+//! Four kinds of image are read: a CHD; a CUE sheet with its BINARY (or MOTOROLA) and
+//! WAVE files; a lone ISO (one data track); and a Dreamcast GDI sheet with its track files. Each is laid out as the CHD that chdman
 //! would make from it, and that layout is worked out exactly as Genesis Plus GX does when
 //! it opens a CHD (core/cd_hw/cdd.c, `cdd_load`), so a disc pack presents the same disc to
 //! the game whatever image it was made from.
@@ -45,22 +45,25 @@ pub enum ImageFormat {
     Chd,
     Cue,
     Iso,
+    /// A Dreamcast GD-ROM sheet (`.gdi`) and its track files.
+    Gdi,
 }
 
 impl ImageFormat {
-    /// The image kind of a file name's extension (`chd`, `cue` or `iso`, any case).
+    /// The image kind of a file name's extension (`chd`, `cue`, `iso` or `gdi`, any case).
     pub fn of(path: &Path) -> Option<ImageFormat> {
         match path.extension()?.to_string_lossy().to_ascii_lowercase().as_str() {
             "chd" => Some(ImageFormat::Chd),
             "cue" => Some(ImageFormat::Cue),
             "iso" => Some(ImageFormat::Iso),
+            "gdi" => Some(ImageFormat::Gdi),
             _ => None,
         }
     }
 }
 
 /// File extensions of the CD images Beehive reads.
-pub const IMAGE_EXTENSIONS: [&str; 3] = ["chd", "cue", "iso"];
+pub const IMAGE_EXTENSIONS: [&str; 4] = ["chd", "cue", "iso", "gdi"];
 
 #[derive(Debug, Clone)]
 pub struct CdTrack {
@@ -92,9 +95,9 @@ pub struct DiscToc {
     /// Lead-out LBA.
     pub end: u64,
     pub format: ImageFormat,
-    /// The image: the `.chd`, `.cue` or `.iso`.
+    /// The image: the `.chd`, `.cue`, `.iso` or `.gdi`.
     pub path: PathBuf,
-    /// The files a CUE sheet names, in order (for an ISO, the ISO; for a CHD, none).
+    /// The files a CUE or GDI sheet names, in order (for an ISO, the ISO; for a CHD, none).
     pub files: Vec<PathBuf>,
 }
 
@@ -136,7 +139,7 @@ pub fn open_chd(path: &Path) -> Result<Chd<BufReader<File>>> {
     Chd::open(BufReader::new(file), None).map_err(|e| anyhow!("{} isn't a readable CHD file: {e}", path.display()))
 }
 
-/// Reads the table of contents of a CD image: a `.chd`, a `.cue` or an `.iso`.
+/// Reads the table of contents of a CD image: a `.chd`, a `.cue`, an `.iso` or a `.gdi`.
 pub fn read_image(path: &Path) -> Result<DiscToc> {
     let toc = match ImageFormat::of(path) {
         Some(ImageFormat::Chd) => open_chd(path).and_then(|mut chd| read_toc(&mut chd)).map(|mut toc| {
@@ -145,7 +148,8 @@ pub fn read_image(path: &Path) -> Result<DiscToc> {
         }),
         Some(ImageFormat::Cue) => read_cue(path),
         Some(ImageFormat::Iso) => read_iso(path),
-        None => bail!("{} isn't a CD image (.chd, .cue or .iso)", path.display()),
+        Some(ImageFormat::Gdi) => read_gdi(path),
+        None => bail!("{} isn't a CD image (.chd, .cue, .iso or .gdi)", path.display()),
     };
     toc.with_context(|| format!("reading {}", path.display()))
 }
@@ -165,6 +169,13 @@ pub fn read_toc(chd: &mut Chd<BufReader<File>>) -> Result<DiscToc> {
     if lines.is_empty() {
         lines = metadata.iter().filter(|m| m.metatag == chtr).map(|m| (m.index, text(&m.value))).collect();
     }
+    // A Dreamcast GD-ROM: each track's frames run on from the last one's (padding, PAD,
+    // included), so a track's place on the disc is where its frames are.
+    let gdrom = lines.is_empty();
+    if gdrom {
+        let chgd = make_tag(b"CHGD");
+        lines = metadata.iter().filter(|m| m.metatag == chgd).map(|m| (m.index, text(&m.value))).collect();
+    }
     if lines.is_empty() {
         bail!("this CHD has no CD track list, so it isn't a CD image");
     }
@@ -173,6 +184,7 @@ pub fn read_toc(chd: &mut Chd<BufReader<File>>) -> Result<DiscToc> {
     let mut tracks: Vec<CdTrack> = Vec::new();
     let mut toc_end = 0u64; // GPGX's cdd.toc.end
     let mut sectors = 0u64; // CHD frames used by the tracks so far
+    let mut gd_at = 0u64; // GD-ROM: the next track's first sector
     for (_, line) in &lines {
         let field = |name: &str| -> Option<&str> {
             line.split_whitespace().find_map(|kv| kv.strip_prefix(name).and_then(|v| v.strip_prefix(':')))
@@ -185,6 +197,7 @@ pub fn read_toc(chd: &mut Chd<BufReader<File>>) -> Result<DiscToc> {
         let mut pregap: u64 = field("PREGAP").and_then(|v| v.parse().ok()).unwrap_or(0);
         let pgtype = field("PGTYPE").unwrap_or("");
         let postgap: u64 = field("POSTGAP").and_then(|v| v.parse().ok()).unwrap_or(0);
+        let pad: u64 = field("PAD").and_then(|v| v.parse().ok()).unwrap_or(0);
         if number != tracks.len() as u64 + 1 || number > 99 {
             bail!("CHD track {number} is out of order");
         }
@@ -196,15 +209,22 @@ pub fn read_toc(chd: &mut Chd<BufReader<File>>) -> Result<DiscToc> {
             "AUDIO" => TrackKind::Audio,
             other => bail!("track {number} has an unsupported type ({other})"),
         };
-        let start = if tracks.is_empty() { 0 } else { toc_end + pregap };
+        let start = if gdrom {
+            gd_at
+        } else if tracks.is_empty() {
+            0
+        } else {
+            toc_end + pregap
+        };
+        gd_at += frames;
         // A pregap is only in the image when its type starts with V; then it's skipped.
         if !pgtype.starts_with('V') {
             pregap = 0;
         }
-        if frames < pregap {
+        if frames < pregap + pad {
             bail!("track {number} is shorter than its pregap");
         }
-        let end = start + frames - pregap;
+        let end = start + frames - pregap - pad;
         tracks.push(CdTrack {
             number: number as u8,
             kind,
@@ -217,7 +237,7 @@ pub fn read_toc(chd: &mut Chd<BufReader<File>>) -> Result<DiscToc> {
         toc_end = end + postgap;
         sectors += frames.div_ceil(CHD_TRACK_PADDING) * CHD_TRACK_PADDING;
     }
-    if toc_end > 99 * 60 * 75 {
+    if toc_end > 99 * 60 * 75 && !gdrom {
         bail!("the disc is longer than 99 minutes");
     }
     Ok(DiscToc { tracks, end: toc_end, format: ImageFormat::Chd, path: PathBuf::new(), files: Vec::new() })
@@ -252,7 +272,7 @@ impl DiscReader {
                 let hunk = chd.get_hunksized_buffer();
                 Inner::Chd { chd: Box::new(chd), hunk, hunk_num: None, compressed: Vec::new() }
             }
-            ImageFormat::Cue | ImageFormat::Iso => {
+            ImageFormat::Cue | ImageFormat::Iso | ImageFormat::Gdi => {
                 Inner::Files { paths: toc.files.clone(), open: toc.files.iter().map(|_| None).collect() }
             }
         };
@@ -648,7 +668,8 @@ fn read_cue(path: &Path) -> Result<DiscToc> {
                     .checked_sub(index1)
                     .ok_or_else(|| anyhow!("track {} starts before track {}", n.number, t.number))?
             }
-            None => (file.base + file.len).saturating_sub(index1_byte).div_ceil(stride(t)),
+            // As chdman: a sector the file ends part way through isn't part of the disc.
+            None => (file.base + file.len).saturating_sub(index1_byte) / stride(t),
         };
         let stored = index1 - first;
         let start = if out.is_empty() { 0 } else { toc_end + stored + t.pregap };
@@ -673,4 +694,91 @@ fn read_cue(path: &Path) -> Result<DiscToc> {
         path: path.to_path_buf(),
         files: files.into_iter().map(|f| f.path).collect(),
     })
+}
+
+/// The files a GDI sheet names, without checking them.
+pub fn gdi_files(gdi: &Path) -> Vec<PathBuf> {
+    let dir = gdi.parent().unwrap_or(Path::new(""));
+    std::fs::read(gdi)
+        .map(|t| {
+            String::from_utf8_lossy(&t).lines().skip(1).filter_map(|l| gdi_line(l).map(|g| dir.join(g.name))).collect()
+        })
+        .unwrap_or_default()
+}
+
+/// One track line of a GDI sheet: `number lba type sector_size file offset`, where the
+/// file name may be in quotes and hold spaces.
+struct GdiLine {
+    number: u64,
+    lba: u64,
+    audio: bool,
+    sector_size: u64,
+    name: String,
+}
+
+fn gdi_line(line: &str) -> Option<GdiLine> {
+    let mut it = line.split_whitespace();
+    let number = it.next()?.parse().ok()?;
+    let lba = it.next()?.parse().ok()?;
+    let kind: u32 = it.next()?.parse().ok()?;
+    let sector_size = it.next()?.parse().ok()?;
+    let rest: Vec<&str> = it.collect();
+    let rest = rest.join(" ");
+    let name = if let Some(q) = rest.strip_prefix('"') {
+        q[..q.find('"')?].to_string()
+    } else {
+        rest.split_whitespace().next()?.to_string()
+    };
+    Some(GdiLine { number, lba, audio: kind == 0, sector_size, name })
+}
+
+/// A Dreamcast GDI sheet: a file per track, each track at the sector the sheet gives
+/// (the high-density area starts at 45000). Audio files are raw little-endian samples.
+fn read_gdi(path: &Path) -> Result<DiscToc> {
+    let text = std::fs::read(path).with_context(|| format!("can't open {}", path.display()))?;
+    let text = String::from_utf8_lossy(&text);
+    let dir = path.parent().unwrap_or(Path::new(""));
+    let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
+    let count: usize = lines
+        .next()
+        .and_then(|l| l.parse().ok())
+        .ok_or_else(|| anyhow!("the GDI sheet doesn't start with its track count"))?;
+    let mut tracks: Vec<CdTrack> = Vec::new();
+    let mut files = Vec::new();
+    for line in lines.take(count) {
+        let g = gdi_line(line).ok_or_else(|| anyhow!("bad track line {line:?}"))?;
+        if g.number != tracks.len() as u64 + 1 || g.number > 99 {
+            bail!("track {} is out of order", g.number);
+        }
+        let kind = match (g.audio, g.sector_size) {
+            (true, 2352) => TrackKind::Audio,
+            (false, 2352) => TrackKind::Data { sector_size: 2352, mode: 1 },
+            (false, 2048) => TrackKind::Data { sector_size: 2048, mode: 1 },
+            _ => bail!("track {} has an unsupported type or sector size ({line:?})", g.number),
+        };
+        let file = dir.join(&g.name);
+        let len = std::fs::metadata(&file)
+            .with_context(|| format!("can't find {}, which the GDI sheet names", g.name))?
+            .len();
+        if let Some(prev) = tracks.last() {
+            if g.lba < prev.end {
+                bail!("track {} starts inside track {}", g.number, prev.number);
+            }
+        }
+        tracks.push(CdTrack {
+            number: g.number as u8,
+            kind,
+            start: g.lba,
+            end: g.lba + len / g.sector_size,
+            source: Source::File { file: files.len(), offset: 0, stride: g.sector_size, swap: false },
+            stored_pregap: 0,
+            postgap: 0,
+        });
+        files.push(file);
+    }
+    if tracks.len() != count || count == 0 {
+        bail!("the GDI sheet lists {count} tracks but has {} track lines", tracks.len());
+    }
+    let end = tracks.last().map(|t| t.end).unwrap_or(0);
+    Ok(DiscToc { tracks, end, format: ImageFormat::Gdi, path: path.to_path_buf(), files })
 }

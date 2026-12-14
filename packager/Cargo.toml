@@ -5,7 +5,7 @@ edition = "2024"
 
 [dependencies]
 anyhow = "1.0.105"
-chd = { version = "0.4", default-features = false, features = ["std", "fast_lzma", "want_raw_data_sector"] }
+chd = { version = "0.4", default-features = false, features = ["std", "fast_lzma", "want_raw_data_sector", "encode"] }
 clap = { version = "4.6.10", features = ["derive"] }
 claxon = "0.4.3"
 flacenc = "0.5.1"

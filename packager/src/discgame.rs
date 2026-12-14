@@ -115,6 +115,16 @@ impl DiscGame {
         Ok(DiscGame { system: System::Pcecd, base_name: stem(path), rom: None, image: path.to_path_buf(), toc })
     }
 
+    /// Opens a disc that Beehive can only make into a `.chd` (no core of ours plays it from
+    /// a `.hive`): a PlayStation or Saturn disc (`.cue` or `.iso`), or a Dreamcast GD-ROM
+    /// (`.gdi`). `None` if the disc is none of these.
+    pub fn open_chd_only(path: &Path, toc: disc::DiscToc) -> Result<Option<DiscGame>> {
+        let Some(system) = chd_only_system(&toc)? else {
+            return Ok(None);
+        };
+        Ok(Some(DiscGame { system, base_name: stem(path), rom: None, image: path.to_path_buf(), toc }))
+    }
+
     pub fn system(&self) -> System {
         self.system
     }
@@ -144,7 +154,7 @@ fn stem(path: &Path) -> String {
 }
 
 fn read_image(path: &Path) -> Result<disc::DiscToc> {
-    if !IMAGE_EXTENSIONS.contains(&extension(path).as_str()) {
+    if !matches!(extension(path).as_str(), "chd" | "cue" | "iso") {
         bail!("{} isn't a CD image (.chd, .cue or .iso)", path.display());
     }
     disc::read_image(path)
@@ -190,6 +200,62 @@ fn is_pcecd_disc(toc: &disc::DiscToc) -> Result<bool> {
     Ok(user[32..].starts_with(PCECD_MAGIC))
 }
 
+/// The console's name, for messages.
+pub fn system_name(s: System) -> &'static str {
+    match s {
+        System::Snes => "SNES",
+        System::Megadrive => "Mega Drive",
+        System::Megacd => "Sega CD",
+        System::Pcecd => "PC Engine CD",
+        System::Psx => "PlayStation",
+        System::Saturn => "Saturn",
+        System::Dreamcast => "Dreamcast",
+    }
+}
+
+/// 2048 bytes of user data of sector `lba` of a data track (a raw Mode 2 sector's are
+/// after its 8-byte subheader, as in Form 1).
+fn user_data(reader: &mut disc::DiscReader, track: &disc::CdTrack, lba: u64) -> Result<Vec<u8>> {
+    let TrackKind::Data { sector_size, mode } = track.kind else { bail!("track {} isn't data", track.number) };
+    let sector = reader.sector(track, lba)?;
+    let at = match (sector_size, mode) {
+        (2048, _) => 0,
+        (_, 1) => 16,
+        _ => 24,
+    };
+    Ok(sector[at..at + 2048].to_vec())
+}
+
+/// The console of a disc Beehive only makes `.chd` files of: a Dreamcast GD-ROM (any
+/// `.gdi`, or a CHD whose track at sector 45000 starts "SEGA SEGAKATANA"), a Saturn disc (its first sector starts "SEGA SEGASATURN") or a PlayStation
+/// disc (system "PLAYSTATION" in the ISO 9660 volume descriptor, sector 16).
+pub fn chd_only_system(toc: &disc::DiscToc) -> Result<Option<System>> {
+    if toc.format == disc::ImageFormat::Gdi {
+        return Ok(Some(System::Dreamcast));
+    }
+    let Some(track) = toc.data_tracks().next() else {
+        return Ok(None);
+    };
+    let mut reader = disc::DiscReader::open(toc)?;
+    // A GD-ROM CHD: the high-density area's first track (at sector 45000) starts with the
+    // Dreamcast's boot header.
+    if let Some(hd) = toc.data_tracks().find(|t| t.start == 45000) {
+        if user_data(&mut reader, hd, hd.start)?.starts_with(b"SEGA SEGAKATANA") {
+            return Ok(Some(System::Dreamcast));
+        }
+    }
+    if user_data(&mut reader, track, track.start)?.starts_with(b"SEGA SEGASATURN ") {
+        return Ok(Some(System::Saturn));
+    }
+    if track.sectors() > 16 {
+        let pvd = user_data(&mut reader, track, track.start + 16)?;
+        if &pvd[1..6] == b"CD001" && pvd[8..].starts_with(b"PLAYSTATION") {
+            return Ok(Some(System::Psx));
+        }
+    }
+    Ok(None)
+}
+
 /// The file `stem.ext` in `dir`, matching the extension in any case.
 pub(crate) fn sibling(dir: &Path, stem: &str, ext: &str) -> Option<PathBuf> {
     std::fs::read_dir(dir).ok()?.filter_map(|e| e.ok()).map(|e| e.path()).find(|p| {
@@ -205,8 +271,8 @@ pub fn is_md_rom(path: &Path) -> bool {
     ROM_EXTENSIONS.contains(&extension(path).as_str()) && md_image(crate::msu::folder_of(path), &stem(path)).is_some()
 }
 
-/// Is `path` a CD image (`.chd`, `.cue` or `.iso`) with no Mega Drive ROM of the same
-/// name beside it (so not MSU-MD; an `.iso` never is)?
+/// Is `path` a CD image (`.chd`, `.cue`, `.iso` or `.gdi`) with no Mega Drive ROM of the
+/// same name beside it (so not MSU-MD; an `.iso` or `.gdi` never is)?
 pub fn is_lone_disc(path: &Path) -> bool {
     IMAGE_EXTENSIONS.contains(&extension(path).as_str())
         && !ROM_EXTENSIONS.iter().any(|e| sibling(crate::msu::folder_of(path), &stem(path), e).is_some())
@@ -601,5 +667,6 @@ fn pack_inner(
         original_bytes: game.source_bytes(),
         packed_bytes: std::fs::metadata(output)?.len(),
         tracks: encoded.len(),
+        also_written: Vec::new(),
     })
 }

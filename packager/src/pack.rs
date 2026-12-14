@@ -108,6 +108,26 @@ pub struct PackReport {
     pub original_bytes: u64,
     pub packed_bytes: u64,
     pub tracks: usize,
+    /// Files written beside `output` (an MSU-MD game's ROM, copied next to its `.chd`).
+    pub also_written: Vec<PathBuf>,
+}
+
+/// What a game is made into: a `.hive` pack, or a `.chd` CD image (disc games).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OutputFormat {
+    #[default]
+    Hive,
+    Chd,
+}
+
+impl OutputFormat {
+    pub fn extension(self) -> &'static str {
+        match self {
+            OutputFormat::Hive => "hive",
+            OutputFormat::Chd => "chd",
+        }
+    }
 }
 
 /// What `pack_with` is doing, for a progress display. Track events arrive from worker
@@ -424,6 +444,7 @@ fn pack_inner(
         original_bytes,
         packed_bytes: std::fs::metadata(output)?.len(),
         tracks: encoded.len(),
+        also_written: Vec::new(),
     })
 }
 

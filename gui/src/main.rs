@@ -12,7 +12,7 @@ use beehive::discgame::DiscGame;
 use beehive::game::{find_games, open_any_file, Game};
 use beehive::manifest::{DataCodec, Manifest, System, TocTrackType};
 use beehive::msu::MsuFolder;
-use beehive::pack::{Cancelled, PackOptions, Preset, Progress};
+use beehive::pack::{Cancelled, OutputFormat, PackOptions, Preset, Progress};
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -39,6 +39,8 @@ fn audio_rate(preset: Preset) -> f64 {
 const DATA_RATIO: f64 = 0.75;
 /// Rough share of a Sega CD or PC Engine CD data track (2048-byte sectors) left after zstd.
 const DISC_DATA_RATIO: f64 = 0.6;
+/// The share of a CD image a `.chd` is expected to keep (Saturn discs came to 56-68%).
+const CHD_RATIO: f64 = 0.65;
 
 #[derive(Default)]
 struct AppState {
@@ -73,8 +75,13 @@ struct Queue {
 #[serde(rename_all = "camelCase")]
 struct GameInfo {
     id: usize,
-    /// "snes" (MSU-1), "megadrive" (MSU-MD), "megacd" (Sega CD) or "pcecd" (PC Engine CD).
+    /// "snes" (MSU-1), "megadrive" (MSU-MD), "megacd" (Sega CD), "pcecd" (PC Engine CD),
+    /// "psx", "saturn" or "dreamcast".
     system: &'static str,
+    /// What the game can be made into, its default first: "hive" and/or "chd".
+    formats: Vec<OutputFormat>,
+    /// Estimated size of the game as a `.chd` (when it can be one).
+    chd_estimate: u64,
     name: String,
     /// The folder the game's files are in.
     folder: String,
@@ -164,10 +171,12 @@ fn estimates(fixed: f64, audio_seconds: f64, no_flac: bool) -> BTreeMap<Preset, 
 }
 
 fn describe(id: usize, g: &Game) -> GameInfo {
-    match g {
-        Game::Msu1(g) => describe_msu1(id, g),
-        Game::MsuMd(g) | Game::SegaCd(g) | Game::PceCd(g) => describe_disc(id, g),
-    }
+    let mut info = match g {
+        Game::Msu1(m) => describe_msu1(id, m),
+        Game::MsuMd(d) | Game::SegaCd(d) | Game::PceCd(d) | Game::ChdOnly(d) => describe_disc(id, d),
+    };
+    info.formats = g.formats();
+    info
 }
 
 fn folder_of(p: &Path) -> String {
@@ -179,13 +188,16 @@ fn describe_disc(id: usize, g: &DiscGame) -> GameInfo {
     let main = g.rom.as_deref().unwrap_or(&g.image);
     let (system, stored, data_bytes) = match (&g.rom, g.system()) {
         (Some(rom), _) => ("megadrive", size(rom), None),
-        (None, System::Pcecd) => ("pcecd", 0, Some(g.data_bytes())),
-        (None, _) => ("megacd", 0, Some(g.data_bytes())),
+        (None, s) => (system_id(s), 0, Some(g.data_bytes())),
     };
+    let rom_bytes = g.rom.as_deref().map(size).unwrap_or(0);
+    let chd_estimate = rom_bytes + ((g.source_bytes() - rom_bytes) as f64 * CHD_RATIO) as u64;
     let fixed = stored as f64 + data_bytes.unwrap_or(0) as f64 * DISC_DATA_RATIO;
     GameInfo {
         id,
         system,
+        formats: Vec::new(),
+        chd_estimate,
         name: g.base_name.clone(),
         folder: folder_of(main),
         path: main.to_string_lossy().into_owned(),
@@ -220,6 +232,7 @@ fn describe_disc(id: usize, g: &DiscGame) -> GameInfo {
                     beehive::disc::ImageFormat::Chd => "CD image (CHD)",
                     beehive::disc::ImageFormat::Cue => "CUE sheet",
                     beehive::disc::ImageFormat::Iso => "CD image (ISO)",
+                    beehive::disc::ImageFormat::Gdi => "GD-ROM sheet (GDI)",
                 },
             )))
             .chain(g.toc.files.iter().filter(|f| **f != g.toc.path).map(|f| file_info(f, "Track file")))
@@ -236,6 +249,8 @@ fn describe_msu1(id: usize, g: &MsuFolder) -> GameInfo {
     GameInfo {
         id,
         system: "snes",
+        formats: Vec::new(),
+        chd_estimate: 0,
         name: g.base_name.clone(),
         folder: folder_of(&g.rom),
         path: g.rom.to_string_lossy().into_owned(),
@@ -272,7 +287,7 @@ fn describe_msu1(id: usize, g: &MsuFolder) -> GameInfo {
 /// decoder, so for MSU-MD, Sega CD and PC Engine CD games Lossless means High.
 fn preset_for(game: &Game, preset: Preset) -> Preset {
     match game {
-        Game::MsuMd(_) | Game::SegaCd(_) | Game::PceCd(_) => preset.without_flac(),
+        Game::MsuMd(_) | Game::SegaCd(_) | Game::PceCd(_) | Game::ChdOnly(_) => preset.without_flac(),
         Game::Msu1(_) => preset,
     }
 }
@@ -342,21 +357,29 @@ fn clear_queue(state: State<'_, AppState>) {
     state.games.lock().unwrap().games.clear();
 }
 
-/// Where a game's pack goes: `<name>.hive` in `dest`, or `<name> (2).hive` and so on if a
-/// name in `taken` (packs this run already wrote or will write) is the same.
+/// Where a game's pack goes: `<name>.hive` (or `.chd`, by `format`) in `dest`, or
+/// `<name> (2).hive` and so on if a name in `taken` (packs this run already wrote or will
+/// write) is the same.
 #[tauri::command]
-fn plan_output(state: State<'_, AppState>, id: usize, dest: String, taken: Vec<String>) -> Result<OutputPlan, String> {
+fn plan_output(
+    state: State<'_, AppState>,
+    id: usize,
+    dest: String,
+    taken: Vec<String>,
+    format: Option<OutputFormat>,
+) -> Result<OutputPlan, String> {
     let queue = state.games.lock().unwrap();
     let game = queue.games.get(&id).ok_or("that game is no longer in the queue")?;
-    let output = output_name(game.name(), Path::new(&dest), &taken);
+    let format = format.unwrap_or_default();
+    let output = output_name(game.name(), Path::new(&dest), &taken, format.extension());
     Ok(OutputPlan { exists: output.exists(), output: output.to_string_lossy().into_owned() })
 }
 
-fn output_name(base: &str, dest: &Path, taken: &[String]) -> PathBuf {
+fn output_name(base: &str, dest: &Path, taken: &[String], ext: &str) -> PathBuf {
     let taken: Vec<String> = taken.iter().map(|t| t.to_lowercase()).collect();
     let mut n = 1;
     loop {
-        let name = if n == 1 { format!("{base}.hive") } else { format!("{base} ({n}).hive") };
+        let name = if n == 1 { format!("{base}.{ext}") } else { format!("{base} ({n}).{ext}") };
         let path = dest.join(&name);
         if !taken.contains(&path.to_string_lossy().to_lowercase()) {
             return path;
@@ -383,6 +406,8 @@ enum GameOutcome {
         original_bytes: u64,
         packed_bytes: u64,
         preset: Preset,
+        /// What was made: "hive" or "chd".
+        format: OutputFormat,
         seconds: f64,
         /// The original files were moved to the Trash (when asked to).
         trashed: bool,
@@ -409,8 +434,10 @@ async fn pack_game(
     id: usize,
     output: String,
     preset: Preset,
+    format: Option<OutputFormat>,
     trash_originals: bool,
 ) -> Result<GameOutcome, String> {
+    let format = format.unwrap_or_default();
     let game = state.games.lock().unwrap().games.get(&id).cloned().ok_or("that game is no longer in the queue")?;
     let output = PathBuf::from(output);
     if let Some(dir) = output.parent() {
@@ -426,16 +453,19 @@ async fn pack_game(
             let _ = app.emit("progress", GameProgress { id, progress: p });
         };
         let started = Instant::now();
-        match game.pack(&output, &opts, &report, &cancel) {
+        match game.make(&output, format, &opts, &report, &cancel) {
             Ok(r) => {
                 let seconds = started.elapsed().as_secs_f64();
-                let trash_error = if trash_originals { trash_files(&game.files(), &output).err() } else { None };
+                let keep: Vec<PathBuf> =
+                    std::iter::once(output.clone()).chain(r.also_written.iter().cloned()).collect();
+                let trash_error = if trash_originals { trash_files(&game.files(), &keep).err() } else { None };
                 GameOutcome::Done {
                     id,
                     output: output.to_string_lossy().into_owned(),
                     original_bytes: r.original_bytes,
                     packed_bytes: r.packed_bytes,
                     preset,
+                    format,
                     seconds,
                     trashed: trash_originals && trash_error.is_none(),
                     trash_error,
@@ -451,9 +481,11 @@ async fn pack_game(
     outcome
 }
 
-/// Moves a game's files to the Trash (never the new pack, nor a file twice).
-fn trash_files(files: &[PathBuf], output: &Path) -> Result<(), String> {
-    let mut files: Vec<&PathBuf> = files.iter().filter(|f| f.as_path() != output && f.exists()).collect();
+/// Moves a game's files to the Trash (never what was just made, nor a file twice).
+fn trash_files(files: &[PathBuf], keep: &[PathBuf]) -> Result<(), String> {
+    let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let keep: Vec<PathBuf> = keep.iter().map(|k| canon(k)).collect();
+    let mut files: Vec<&PathBuf> = files.iter().filter(|f| f.exists() && !keep.contains(&canon(f))).collect();
     files.sort();
     files.dedup();
     trash::delete_all(files).map_err(|e| format!("couldn't move the originals to the Trash: {e}"))
@@ -591,6 +623,9 @@ fn system_id(s: System) -> &'static str {
         System::Megadrive => "megadrive",
         System::Megacd => "megacd",
         System::Pcecd => "pcecd",
+        System::Psx => "psx",
+        System::Saturn => "saturn",
+        System::Dreamcast => "dreamcast",
     }
 }
 
@@ -1221,6 +1256,7 @@ mod tests {
             original_bytes: 10,
             packed_bytes: 5,
             preset: Preset::High,
+            format: OutputFormat::Chd,
             seconds: 1.5,
             trashed: false,
             trash_error: None,
@@ -1230,7 +1266,7 @@ mod tests {
             done,
             serde_json::json!({
                 "status": "done", "id": 3, "output": "x.hive", "originalBytes": 10, "packedBytes": 5,
-                "preset": "high", "seconds": 1.5, "trashed": false, "trashError": null,
+                "preset": "high", "format": "chd", "seconds": 1.5, "trashed": false, "trashError": null,
             })
         );
         let dir = temp("names");
@@ -1239,6 +1275,8 @@ mod tests {
         let info = serde_json::to_value(describe(0, &game)).unwrap();
         let steps: Vec<&String> = info["estimates"].as_object().unwrap().keys().collect();
         assert_eq!(steps, ["archival", "balanced", "handheld", "high", "small", "smallest", "tiny"]);
+        assert_eq!(info["formats"], serde_json::json!(["hive"]));
+        assert_eq!(info["system"], "snes");
         assert!(info["estimates"]["smallest"].as_u64() < info["estimates"]["handheld"].as_u64());
         assert!(info["sourceBytes"].is_u64() && info["audioSeconds"].is_f64() && info["noFlac"] == false);
         let _ = std::fs::remove_dir_all(&dir);
@@ -1469,9 +1507,10 @@ mod tests {
     #[test]
     fn same_names_get_numbered_outputs() {
         let dest = Path::new("/packs");
-        let first = output_name("Game", dest, &[]);
+        let first = output_name("Game", dest, &[], "hive");
         assert_eq!(first, dest.join("Game.hive"));
-        let second = output_name("Game", dest, &[first.to_string_lossy().to_uppercase()]);
+        let second = output_name("Game", dest, &[first.to_string_lossy().to_uppercase()], "hive");
         assert_eq!(second, dest.join("Game (2).hive"));
+        assert_eq!(output_name("Game", dest, &[first.to_string_lossy().into_owned()], "chd"), dest.join("Game.chd"));
     }
 }
