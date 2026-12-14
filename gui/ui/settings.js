@@ -231,7 +231,9 @@ async function surveyAndPropose(path, exact, then) {
   openModal((m) => {
     m.classList.add("wide-modal");
     m.append(el("h2", null, "Folders on the device"));
-    m.append(el("p", "muted small", "Each folder is proposed for what it holds: .hive files, Sega CD or PC Engine CD discs (one is read), SNES or Mega Drive ROMs, or, for a folder holding none of these, its name."));
+    m.append(el("p", "muted small", s.os
+      ? `This card has ${s.os}: each system's own folder is proposed when it's there. A system whose folder isn't is looked for by what the folders hold.`
+      : "No handheld system recognised on this card, so each folder is proposed for what it holds: .hive files, Sega CD or PC Engine CD discs (one is read), SNES or Mega Drive ROMs, or, for a folder holding none of these, its name."));
     const head = el("p");
     head.append("Roms folder ", pathChip(s.root, null));
     if (s.otherRoots.length) {

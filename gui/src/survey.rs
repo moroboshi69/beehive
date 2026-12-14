@@ -42,6 +42,8 @@ pub struct SystemFolders {
 #[derive(Serialize, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct Survey {
+    /// The handheld system recognised on the card, if any ("ZyperOS").
+    pub os: Option<String>,
     /// The roms folder.
     pub root: String,
     pub systems: Vec<SystemFolders>,
@@ -49,6 +51,133 @@ pub struct Survey {
     pub folders: Vec<String>,
     /// Other folders that looked like roms folders, with how many system folders each has.
     pub other_roots: Vec<(String, usize)>,
+}
+
+/// A handheld system's card: how to recognise it, where its roms folder is, and its own
+/// folder names for the `.hive` systems (first the one its `.hive` cores use).
+/// Names are from each system's own system list:
+/// - ZyperOS: `config/systems.cfg` in the ZyperOS source.
+/// - Knulli and Batocera: Batocera's `es_systems.yml` (the system keys are the folders).
+/// - ArkOS: its wiki's "ArkOS Emulators and Ports information".
+/// - spruce: the `Roms` folders in its source.
+/// - EmuELEC: the folders its card makes (as found on cards).
+/// Only folders that exist on the card are proposed.
+struct Layout {
+    os: &'static str,
+    /// The roms folder, if the card (`picked`, or the folder holding it) is this system's.
+    roms: fn(&Path) -> Option<PathBuf>,
+    folders: [(&'static str, &'static [&'static str]); 4],
+}
+
+fn label(sys: &str) -> &'static str {
+    match sys {
+        "snes" => "SNES",
+        "megadrive" => "Mega Drive",
+        "megacd" => "Sega CD",
+        _ => "PC Engine CD",
+    }
+}
+
+fn is_dir(p: PathBuf) -> Option<PathBuf> {
+    p.is_dir().then_some(p)
+}
+
+fn named(p: &Path, name: &str) -> bool {
+    p.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(name))
+}
+
+const LAYOUTS: [Layout; 6] = [
+    Layout {
+        os: "ZyperOS",
+        roms: |c| if c.join("ZyperOS").is_dir() { is_dir(c.join("Roms")) } else { None },
+        folders: [
+            ("snes", &["SNES"]),
+            ("megadrive", &["Genesis"]),
+            ("megacd", &["Sega CD"]),
+            ("pcecd", &["TurboGrafx-16"]),
+        ],
+    },
+    Layout {
+        os: "Knulli / Batocera",
+        roms: |c| {
+            let system = c.join("system").is_dir() || c.join("userdata/system").is_dir();
+            if system && c.join("bios").is_dir()
+                || c.join("system/batocera.conf").is_file()
+                || c.join("userdata/system").is_dir()
+            {
+                is_dir(c.join("roms")).or_else(|| is_dir(c.join("userdata/roms")))
+            } else {
+                None
+            }
+        },
+        folders: [
+            ("snes", &["snes", "snes-msu1"]),
+            ("megadrive", &["megadrive", "megadrive-msu"]),
+            ("megacd", &["megacd", "segacd"]),
+            ("pcecd", &["pcenginecd"]),
+        ],
+    },
+    Layout {
+        os: "ArkOS",
+        roms: |c| named(c, "EASYROMS").then(|| c.to_path_buf()),
+        folders: [
+            ("snes", &["snes", "sfc", "snesmsu1"]),
+            ("megadrive", &["megadrive", "genesis", "msumd"]),
+            ("megacd", &["segacd"]),
+            ("pcecd", &["pcenginecd", "turbografxcd"]),
+        ],
+    },
+    Layout {
+        os: "EmuELEC",
+        roms: |c| if named(c, "EEROMS") { Some(c.to_path_buf()) } else { is_dir(c.join("EEROMS")) },
+        folders: [
+            ("snes", &["snes", "sfc", "snesmsu1"]),
+            ("megadrive", &["megadrive", "genesis", "megadrivemsu"]),
+            ("megacd", &["segacd", "megacd"]),
+            ("pcecd", &["pcenginecd", "tg16cd"]),
+        ],
+    },
+    Layout {
+        os: "spruce",
+        roms: |c| if c.join("spruce").is_dir() { is_dir(c.join("Roms")) } else { None },
+        folders: [
+            ("snes", &["SFC", "MSU1"]),
+            ("megadrive", &["MD", "MSUMD"]),
+            ("megacd", &["SEGACD"]),
+            ("pcecd", &["PCECD"]),
+        ],
+    },
+    Layout {
+        // Its roms folder only: its folder names aren't known, so they're found by what
+        // they hold.
+        os: "muOS",
+        roms: |c| {
+            if c.join("MUOS").is_dir() {
+                is_dir(c.join("ROMS")).or_else(|| is_dir(c.join("roms")))
+            } else {
+                None
+            }
+        },
+        folders: [("snes", &[]), ("megadrive", &[]), ("megacd", &[]), ("pcecd", &[])],
+    },
+];
+
+/// The handheld system on the card `picked` is (or whose roms folder it is), and its
+/// roms folder.
+fn recognise(picked: &Path) -> Option<(&'static Layout, PathBuf)> {
+    for l in &LAYOUTS {
+        if let Some(r) = (l.roms)(picked) {
+            return Some((l, r));
+        }
+        if let Some(parent) = picked.parent() {
+            if let Some(r) = (l.roms)(parent) {
+                if r == picked {
+                    return Some((l, r));
+                }
+            }
+        }
+    }
+    None
 }
 
 /// Names a system's folder goes by (lower case), for the weakest evidence.
@@ -99,6 +228,33 @@ fn ext(p: &Path) -> String {
     p.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default()
 }
 
+/// Is this `.md`/`.gen`/`.smd` file really a Mega Drive ROM? `.md` is also Markdown, so
+/// the cartridge header is read: "SEGA" at 0x100 (an `.smd`, interleaved, is taken by its
+/// layout: a 512-byte header, then 16 KB blocks).
+fn is_md_rom(p: &Path) -> bool {
+    use std::io::Read;
+    match ext(p).as_str() {
+        "smd" => std::fs::metadata(p).is_ok_and(|m| m.len() >= 0x20000 && (m.len() - 512) % 0x4000 == 0),
+        "md" | "gen" => {
+            let mut head = [0u8; 0x110];
+            std::fs::File::open(p).and_then(|mut f| f.read_exact(&mut head)).is_ok()
+                && head[0x100..0x110].windows(4).any(|w| w == b"SEGA")
+        }
+        _ => false,
+    }
+}
+
+/// How many of `files` are Mega Drive ROMs: none unless one of the first few checks out
+/// (then the rest of the same kind are taken to be too, without reading each).
+fn md_roms(files: &[PathBuf]) -> usize {
+    let md: Vec<&PathBuf> = files.iter().filter(|p| matches!(ext(p).as_str(), "md" | "gen" | "smd")).collect();
+    if md.iter().take(3).any(|p| is_md_rom(p)) {
+        md.len()
+    } else {
+        0
+    }
+}
+
 fn hidden(p: &Path) -> bool {
     p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.'))
 }
@@ -107,6 +263,7 @@ fn hidden(p: &Path) -> bool {
 /// each), at most `limit` of them.
 fn files_in(dir: &Path, limit: usize) -> Vec<PathBuf> {
     let mut out = Vec::new();
+    let mut subs = Vec::new();
     let mut dirs = vec![(dir.to_path_buf(), 0)];
     while let Some((d, depth)) = dirs.pop() {
         let Ok(rd) = std::fs::read_dir(&d) else { continue };
@@ -116,7 +273,7 @@ fn files_in(dir: &Path, limit: usize) -> Vec<PathBuf> {
                 continue;
             }
             match e.file_type() {
-                Ok(t) if t.is_dir() && depth == 0 => dirs.push((p, 1)),
+                Ok(t) if t.is_dir() && depth == 0 => subs.push(p),
                 Ok(t) if t.is_file() => out.push(p),
                 _ => {}
             }
@@ -124,9 +281,15 @@ fn files_in(dir: &Path, limit: usize) -> Vec<PathBuf> {
                 return out;
             }
         }
+        // Games a folder each (MSU-1): only when the folder itself holds none.
+        if depth == 0 && !out.iter().any(|p| GAME_EXTS.contains(&ext(p).as_str())) {
+            dirs.extend(subs.drain(..).map(|p| (p, 1)));
+        }
     }
     out
 }
+
+const GAME_EXTS: [&str; 7] = ["hive", "sfc", "smc", "md", "gen", "smd", "chd"];
 
 fn plural(n: usize, one: &str) -> String {
     if n == 1 {
@@ -152,7 +315,7 @@ fn top_files(dir: &Path, limit: usize) -> Vec<PathBuf> {
 /// What a folder holds, as evidence for one system (the strongest found), if any.
 fn identify(dir: &Path, read_discs: bool) -> Option<(&'static str, Candidate)> {
     let folder = dir.file_name()?.to_string_lossy().into_owned();
-    let files = files_in(dir, 5000);
+    let files = files_in(dir, 2000);
     let cand = |system, evidence: String, strength, count| {
         Some((system, Candidate { folder: folder.clone(), evidence, strength, count }))
     };
@@ -211,7 +374,7 @@ fn identify(dir: &Path, read_discs: bool) -> Option<(&'static str, Candidate)> {
 
     // 3. ROMs.
     let snes = files.iter().filter(|p| matches!(ext(p).as_str(), "sfc" | "smc")).count();
-    let md = files.iter().filter(|p| matches!(ext(p).as_str(), "md" | "gen" | "smd")).count();
+    let md = md_roms(&files);
     if snes > 0 || md > 0 {
         return if snes >= md {
             cand("snes", plural(snes, "SNES ROM"), 2, snes)
@@ -250,12 +413,18 @@ fn score(dir: &Path) -> usize {
 /// A quick look into a folder: SNES or Mega Drive ROMs, or `.hive` files, among its first
 /// files.
 fn quick(dir: &Path) -> bool {
-    top_files(dir, 200).iter().any(|p| matches!(ext(p).as_str(), "sfc" | "smc" | "md" | "gen" | "smd" | "hive"))
+    let files = top_files(dir, 200);
+    files.iter().any(|p| matches!(ext(p).as_str(), "sfc" | "smc" | "hive")) || md_roms(&files) > 0
 }
 
 /// Looks for the roms folder in `picked` and up to three levels under it (or takes
 /// `picked` as it is, with `exact`), then which of its folders fits each system.
 pub fn survey(picked: &Path, exact: bool) -> Option<Survey> {
+    if !exact {
+        if let Some((layout, root)) = recognise(picked) {
+            return Some(survey_layout(layout, &root));
+        }
+    }
     let mut roots: Vec<(PathBuf, usize, usize)> = Vec::new(); // (folder, score, depth)
     if exact {
         roots.push((picked.to_path_buf(), score(picked), 0));
@@ -265,7 +434,7 @@ pub fn survey(picked: &Path, exact: bool) -> Option<Survey> {
             let s = score(&d);
             // Two system folders make a roms folder; its own folders are systems, so
             // there's no need to look further down.
-            if s >= 2 || (s >= 1 && d == picked) {
+            if s >= 2 {
                 roots.push((d, s, depth));
                 continue;
             }
@@ -299,11 +468,71 @@ pub fn survey(picked: &Path, exact: bool) -> Option<Survey> {
         })
         .collect();
     Some(Survey {
+        os: None,
         root: root.to_string_lossy().into_owned(),
         systems,
         folders: folders.iter().map(|d| d.file_name().unwrap_or_default().to_string_lossy().into_owned()).collect(),
         other_roots: roots[1..].iter().map(|(p, s, _)| (p.to_string_lossy().into_owned(), *s)).collect(),
     })
+}
+
+/// A recognised card: each system's own folder when it's there (with what it holds), then
+/// for a system whose folder isn't, the folders that hold its games.
+fn survey_layout(layout: &Layout, root: &Path) -> Survey {
+    let folders = subfolders(root);
+    let name_of = |d: &PathBuf| d.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let mut systems = Vec::new();
+    let mut searched: Option<HashMap<&'static str, Vec<Candidate>>> = None;
+    for (sys, names) in layout.folders {
+        let mut candidates = Vec::new();
+        for (i, want) in names.iter().enumerate() {
+            let Some(d) = folders.iter().find(|d| name_of(d).eq_ignore_ascii_case(want)) else { continue };
+            let held = identify(d, true).filter(|(s, c)| *s == sys && c.strength > 1);
+            let what = if i == 0 { "{} folder" } else { "other {} folder" };
+            let evidence = match &held {
+                Some((_, c)) => format!("{}'s {} · {}", layout.os, what.replace("{}", label(sys)), c.evidence),
+                None => format!("{}'s {}", layout.os, what.replace("{}", label(sys))),
+            };
+            // Its own main folder first; one already holding the games before another.
+            let strength = if i == 0 {
+                6
+            } else if held.is_some() {
+                5
+            } else {
+                4
+            };
+            candidates.push(Candidate {
+                folder: name_of(d),
+                evidence,
+                strength,
+                count: held.map_or(0, |(_, c)| c.count),
+            });
+        }
+        if candidates.is_empty() {
+            let found = searched.get_or_insert_with(|| {
+                let mut m: HashMap<&'static str, Vec<Candidate>> = HashMap::new();
+                for d in &folders {
+                    if let Some((s, c)) = identify(d, true) {
+                        m.entry(s).or_default().push(c);
+                    }
+                }
+                m
+            });
+            candidates = found.remove(sys).unwrap_or_default();
+            for c in &mut candidates {
+                c.evidence = format!("found by what it holds: {}", c.evidence);
+            }
+        }
+        candidates.sort_by(|a, b| b.strength.cmp(&a.strength).then(b.count.cmp(&a.count)));
+        systems.push(SystemFolders { system: sys.to_string(), candidates });
+    }
+    Survey {
+        os: Some(layout.os.to_string()),
+        root: root.to_string_lossy().into_owned(),
+        systems,
+        folders: folders.iter().map(name_of).collect(),
+        other_roots: Vec::new(),
+    }
 }
 
 #[cfg(test)]
@@ -325,15 +554,21 @@ mod tests {
             std::fs::create_dir_all(roms.join(d)).unwrap();
         }
         std::fs::create_dir_all(card.join("Music/albums")).unwrap();
+        // Markdown is no Mega Drive ROM, and doesn't make the card's top a roms folder.
+        std::fs::create_dir_all(card.join("Licenses")).unwrap();
+        std::fs::write(card.join("Licenses/GPL.md"), "# Licence\n".repeat(100)).unwrap();
+        std::fs::write(card.join("Licenses/MIT.md"), "# Licence\n".repeat(100)).unwrap();
+        let mut md_rom = vec![0u8; 0x200];
+        md_rom[0x100..0x110].copy_from_slice(b"SEGA MEGA DRIVE ");
         std::fs::write(roms.join("Super Nintendo (SFC)/Game.sfc"), b"x").unwrap();
         std::fs::create_dir_all(roms.join("Genesis/Some Game")).unwrap();
-        std::fs::write(roms.join("Genesis/Some Game/Some Game.md"), b"x").unwrap();
+        std::fs::write(roms.join("Genesis/Some Game/Some Game.md"), &md_rom).unwrap();
         std::fs::copy(fixture("test-segacd.chd"), roms.join("Discs A/Game.chd")).unwrap();
         std::fs::copy(fixture("test-pcecd.chd"), roms.join("Discs B/Game.chd")).unwrap();
         // An audio CD is no console's; an MSU-MD game's disc (Sega CD header and all) is
         // the Mega Drive's, by its ROM.
         std::fs::copy(fixture("test-disc-audio.chd"), roms.join("psx/Game.chd")).unwrap();
-        std::fs::write(roms.join("MSU-MD games/Game.md"), b"x").unwrap();
+        std::fs::write(roms.join("MSU-MD games/Game.md"), &md_rom).unwrap();
         std::fs::copy(fixture("test-disc.chd"), roms.join("MSU-MD games/Game.chd")).unwrap();
         // A .hive says it's Sega CD, whatever its folder is called.
         let game = beehive::game::Game::open(&fixture("test-segacd.chd")).unwrap();
@@ -358,6 +593,34 @@ mod tests {
         assert_eq!(best("megacd"), vec![("CD".into(), 4), ("Discs A".into(), 3)]);
         assert_eq!(best("pcecd"), vec![("Discs B".into(), 3)]);
         assert!(s.folders.contains(&"Empty".to_string()));
+        let _ = std::fs::remove_dir_all(&card);
+    }
+
+    /// A ZyperOS card: its own folders, by their names in its system list, even empty;
+    /// a system whose folder is missing is found by what the folders hold.
+    #[test]
+    fn a_recognised_card_uses_its_own_folders() {
+        let card = std::env::temp_dir().join(format!("beehive-survey-os-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&card);
+        for d in ["ZyperOS", "Roms/SNES", "Roms/Genesis", "Roms/Sega CD", "Roms/PC Engine stuff", "Roms/NES"] {
+            std::fs::create_dir_all(card.join(d)).unwrap();
+        }
+        std::fs::write(card.join("Roms/SNES/Game.sfc"), b"x").unwrap();
+        std::fs::copy(fixture("test-pcecd.chd"), card.join("Roms/PC Engine stuff/Game.chd")).unwrap();
+        for picked in [card.clone(), card.join("Roms")] {
+            let s = survey(&picked, false).unwrap();
+            assert_eq!(s.os.as_deref(), Some("ZyperOS"));
+            assert_eq!(s.root, card.join("Roms").to_string_lossy());
+            let first = |sys: &str| {
+                let f = s.systems.iter().find(|f| f.system == sys).unwrap();
+                f.candidates.first().map(|c| (c.folder.clone(), c.evidence.clone()))
+            };
+            assert_eq!(first("snes"), Some(("SNES".into(), "ZyperOS's SNES folder · 1 SNES ROM".into())));
+            assert_eq!(first("megacd"), Some(("Sega CD".into(), "ZyperOS's Sega CD folder".into())));
+            let pce = first("pcecd").unwrap();
+            assert_eq!(pce.0, "PC Engine stuff");
+            assert!(pce.1.starts_with("found by what it holds"), "{}", pce.1);
+        }
         let _ = std::fs::remove_dir_all(&card);
     }
 
