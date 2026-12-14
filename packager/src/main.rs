@@ -20,7 +20,7 @@ enum Command {
     Pack {
         /// A game's .msu, .md, .chd, .cue or .iso file, or a folder holding one game
         input: PathBuf,
-        /// Output file (default: <name>.hive next to the game's folder)
+        /// Output file, or a folder to write <name>.hive into (default: next to the game's folder)
         #[arg(short, long)]
         output: Option<PathBuf>,
         /// Audio quality preset
@@ -43,13 +43,14 @@ enum Command {
     Chd {
         /// The .cue, .iso or .gdi
         input: PathBuf,
-        /// Output file (default: <name>.chd next to the input)
+        /// Output file, or a folder to write <name>.chd into (default: next to the input)
         #[arg(short, long)]
         output: Option<PathBuf>,
     },
-    /// Check that a .hive file is intact and matches its manifest
+    /// Check that a .hive file is intact and matches its manifest, or that a .chd's every
+    /// block reads back and its data matches the SHA-1 in its header
     Verify { file: PathBuf },
-    /// Show what's inside a .hive file
+    /// Show what's inside a .hive or .chd file
     Info { file: PathBuf },
     /// Generate a small fake MSU-1 game folder for testing (test tones, not a real game)
     MakeTestPack { dir: PathBuf },
@@ -59,13 +60,19 @@ fn main() -> Result<()> {
     match Cli::parse().command {
         Command::Pack { input, output, preset, audio, data, zstd_level, title } => {
             let output = match output {
-                Some(o) => o,
-                None => {
+                Some(o) if !o.is_dir() => o,
+                dir => {
                     let game = beehive::game::Game::open(&input)?;
-                    let game_dir = if input.is_file() { beehive::msu::folder_of(&input) } else { &input };
-                    let game_dir = if game_dir.as_os_str().is_empty() { std::path::Path::new(".") } else { game_dir };
-                    let parent = game_dir.canonicalize()?.parent().map(PathBuf::from).unwrap_or_default();
-                    parent.join(format!("{}.hive", game.name()))
+                    let name = format!("{}.hive", game.name());
+                    match dir {
+                        Some(dir) => dir.join(name),
+                        None => {
+                            let game_dir = if input.is_file() { beehive::msu::folder_of(&input) } else { &input };
+                            let game_dir =
+                                if game_dir.as_os_str().is_empty() { std::path::Path::new(".") } else { game_dir };
+                            game_dir.canonicalize()?.parent().map(PathBuf::from).unwrap_or_default().join(name)
+                        }
+                    }
                 }
             };
             let report = pack(&input, &output, &PackOptions { preset, audio, data, zstd_level, title })?;
@@ -79,7 +86,11 @@ fn main() -> Result<()> {
             );
         }
         Command::Chd { input, output } => {
-            let output = output.unwrap_or_else(|| input.with_extension("chd"));
+            let output = match output {
+                Some(o) if !o.is_dir() => o,
+                Some(dir) => dir.join(input.with_extension("chd").file_name().unwrap_or_default()),
+                None => input.with_extension("chd"),
+            };
             if output.exists() {
                 anyhow::bail!("{} already exists", output.display());
             }
@@ -93,6 +104,11 @@ fn main() -> Result<()> {
                 r.bytes as f64 * 100.0 / toc.bytes().max(1) as f64
             );
         }
+        Command::Verify { file } if is_chd(&file) => {
+            beehive::chd_info::verify(&file, &std::sync::atomic::AtomicBool::new(false))?;
+            println!("OK: {} verified (every block read back, data SHA-1 matches)", file.display());
+        }
+        Command::Info { file } if is_chd(&file) => chd_info(&file)?,
         Command::Verify { file } => {
             let m = beehive::verify::verify(&file)?;
             println!("OK: {} ({} tracks) verified", m.title.as_deref().unwrap_or("untitled"), m.tracks.len());
@@ -157,6 +173,32 @@ fn main() -> Result<()> {
             beehive::testpack::generate(&dir)?;
             println!("Created a fake MSU-1 game in {}", dir.display());
         }
+    }
+    Ok(())
+}
+
+fn is_chd(path: &std::path::Path) -> bool {
+    path.extension().is_some_and(|e| e.eq_ignore_ascii_case("chd"))
+}
+
+fn chd_info(path: &std::path::Path) -> Result<()> {
+    let d = beehive::chd_info::read_disc(path)?;
+    let file_bytes = std::fs::metadata(path)?.len();
+    println!("CHD:     version {}{}", d.version, if d.gdrom { ", Dreamcast GD-ROM" } else { "" });
+    println!("Codecs:  {}", if d.codecs.is_empty() { "none".to_string() } else { d.codecs.join(", ") });
+    println!(
+        "Size:    {} -> {} ({:.1}% of original), hunks of {} bytes",
+        human(d.logical_bytes),
+        human(file_bytes),
+        file_bytes as f64 * 100.0 / d.logical_bytes.max(1) as f64,
+        d.hunk_bytes
+    );
+    println!("SHA-1:   {}", d.sha1.as_deref().unwrap_or("-"));
+    println!("Data:    {}", d.data_sha1.as_deref().unwrap_or("-"));
+    let secs: f64 = d.tracks.iter().map(|t| t.seconds()).sum();
+    println!("Tracks:  {}, {:.1} min", d.tracks.len(), secs / 60.0);
+    for t in &d.tracks {
+        println!("  {:>5}  {:<10} {:>7.1}s", t.number, t.kind, t.seconds());
     }
     Ok(())
 }

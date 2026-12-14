@@ -100,3 +100,58 @@ fn dreamcast_gdrom_tracks() {
     verify(&chd, &AtomicBool::new(false)).unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// `beehive info` and `beehive verify` take a .chd as well as a .hive.
+#[test]
+fn cli_info_and_verify_take_a_chd() {
+    let chd = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/test-segacd.chd");
+    let run = |cmd: &str| {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_beehive")).arg(cmd).arg(&chd).output().unwrap();
+        assert!(out.status.success(), "{cmd}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let info = run("info");
+    assert!(info.contains("CHD:     version 5"), "{info}");
+    assert!(info.contains("Tracks:  "), "{info}");
+    assert!(run("verify").starts_with("OK: "));
+}
+
+/// `beehive chd -o <folder>` writes <name>.chd inside the folder.
+#[test]
+fn cli_chd_output_folder() {
+    let dir = std::env::temp_dir().join(format!("beehive-cli-chd-{}", std::process::id()));
+    let out = dir.join("out");
+    std::fs::create_dir_all(&out).unwrap();
+    let iso = dir.join("Game (USA).iso");
+    let sectors: Vec<u8> = (0..2048u32 * 77).map(|i| (i * 7 + i / 2048) as u8).collect();
+    std::fs::write(&iso, sectors).unwrap();
+    let status = std::process::Command::new(env!("CARGO_BIN_EXE_beehive"))
+        .arg("chd")
+        .arg(&iso)
+        .arg("-o")
+        .arg(&out)
+        .output()
+        .unwrap();
+    assert!(status.status.success(), "{}", String::from_utf8_lossy(&status.stderr));
+    assert!(out.join("Game (USA).chd").is_file());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// `beehive pack -o <folder>` writes <game name>.hive inside the folder.
+#[test]
+fn cli_pack_output_folder() {
+    let dir = std::env::temp_dir().join(format!("beehive-cli-pack-{}", std::process::id()));
+    let (game, out) = (dir.join("game"), dir.join("out"));
+    std::fs::create_dir_all(&out).unwrap();
+    let bin = env!("CARGO_BIN_EXE_beehive");
+    let run = |args: &[&std::ffi::OsStr]| {
+        let o = std::process::Command::new(bin).args(args).output().unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    };
+    run(&["make-test-pack".as_ref(), game.as_os_str()]);
+    run(&["pack".as_ref(), game.as_os_str(), "-o".as_ref(), out.as_os_str(), "-p".as_ref(), "smallest".as_ref()]);
+    let made: Vec<_> = std::fs::read_dir(&out).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert_eq!(made.len(), 1, "{made:?}");
+    assert!(made[0].to_string_lossy().ends_with(".hive"), "{made:?}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}

@@ -43,11 +43,11 @@ too.
 
 ## Status
 
-The packager works, and the emulator core plays `.hive` packs (zstd data, FLAC and Vorbis tracks). Builds for macOS, Windows, ARM64 Linux handhelds and Android come from the fork's CI.
+The packager and the desktop app work, and the three emulator forks play `.hive` packs (zstd data, FLAC and Vorbis tracks). Builds for macOS, Windows, ARM64 Linux handhelds and Android come from each fork's CI.
 
 - [x] Container format spec, draft: [SPEC.md](SPEC.md)
 - [x] `beehive` packager, command-line tool (in [packager/](packager/))
-- [x] snes9x libretro core fork that reads `.hive` files (all 5 milestones done; 60 fps on an RK3326 handheld): [plan](docs/CORE_PLAN.md), fork at [moroboshi69/snes9x-beehive](https://github.com/moroboshi69/snes9x-beehive) (branch `beehive`)
+- [x] snes9x libretro core fork that reads `.hive` files (60 fps on an RK3326 handheld), at [moroboshi69/snes9x-beehive](https://github.com/moroboshi69/snes9x-beehive) (branch `beehive`)
 - [x] Desktop app for the packager, for many games at once (in [gui/](gui/))
 - [x] MSU-MD packs (`.md` + `.chd`): packager, spec ([SPEC.md §9](SPEC.md)), and a Genesis Plus GX fork that plays them, at [moroboshi69/genesis-plus-gx-beehive](https://github.com/moroboshi69/genesis-plus-gx-beehive) (branch `beehive`)
 - [x] Desktop app: MSU-MD games
@@ -57,6 +57,8 @@ The packager works, and the emulator core plays `.hive` packs (zstd data, FLAC a
 - [x] Built-in CHD writer: any disc game (also PlayStation, Saturn and Dreamcast `.gdi`) can become a `.chd`, the same as chdman makes, with no chdman needed
 - [x] Pictures in packs: box art, title screen and screenshot from libretro-thumbnails, stored inside the `.hive` ([SPEC.md §12](SPEC.md))
 - [x] Desktop app: opens and plays `.chd` files as well as `.hive`, and an Info panel for every game
+- [x] `beehive verify` and `beehive info` work on `.chd` files too
+- [ ] ZyperOS: the three cores and the `beehive` tool, offered in [tarikbc/ZyperOS#860](https://github.com/tarikbc/ZyperOS/pull/860)
 
 ## Building and using the packager
 
@@ -68,7 +70,10 @@ cargo build --release -p beehive
 ./target/release/beehive verify /tmp/beehive-test.hive
 ```
 
-`pack` always verifies the new file before keeping it.
+`pack` always verifies the new file before keeping it. `-o` names the output: a file, or a
+folder to write `<game name>.hive` into (`chd` takes `-o` the same way). `info` and `verify`
+also take a `.chd`: `info` lists its tracks and compression, and `verify` reads every block
+and checks the disc's SHA-1.
 
 While packing, encoded tracks wait on disk in a `Game.hive.tracks` folder next to the output,
 so memory use no longer grows with the size of the pack (an archival F-Zero pack went from

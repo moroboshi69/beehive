@@ -1,6 +1,9 @@
 # Beehive — `.hive` Container Format Spec (draft v0.1)
 
 Status: **draft**. Beehive packs MSU-1 games (ROM + data file + audio tracks) into a single `.hive` file.
+Sections 1–8 describe those MSU-1 packs; the same container also holds MSU-MD (§9), Sega CD
+(§10) and PC Engine CD (§11) disc packs, and pictures and game details for any of them (§12).
+PlayStation, Saturn and Dreamcast games are not packed as `.hive` (they stay `.chd`).
 
 ## 1. Goals
 
