@@ -118,13 +118,50 @@ async function infoDialog(path) {
     m.classList.add("wide-modal", "info-modal");
     const head = el("div", "info-head");
     const titles = el("div");
-    titles.append(el("div", "eyebrow", `${SYSTEMS[info.system] || "CD"} · ${isHive ? ".hive" : ".chd disc image"}`), el("h2", null, info.title));
+    const eb = el("div", "eyebrow");
+    eb.append(rich(`${SYSTEMS[info.system] ? `((${info.system}))` : "CD"} ((${isHive ? ".hive" : ".chd"}))`));
+    titles.append(eb, el("h2", null, info.title));
     const close = iconButton("Close", "×", closeModal);
     head.append(titles, close);
     m.append(head);
 
     // Pictures
     const pics = el("div", "info-pics");
+    const shown = []; // { k, box, stored } per picture, in order
+    // One picture large over everything. ← → move between them; a click or Esc goes back.
+    const bigPicture = (n) => {
+      document.querySelectorAll(".info-pic-big").forEach((x) => x.remove());
+      const { k, box, stored } = shown[n];
+      const big = el("div", "info-pic-big");
+      const img = el("div", "info-pic-big-img");
+      if (box.classList.contains("has-art")) img.style.backgroundImage = box.style.backgroundImage;
+      else img.append(el("span", "muted", `No ${k.name.toLowerCase()}`));
+      const bar = el("div", "info-pic-big-bar");
+      bar.append(el("b", null, k.name));
+      const options = [];
+      if (k.id === "boxart") options.push({ label: "From libretro…", action: () => { close(); changeArt(info.system, info.title, isHive ? path : null); } });
+      if (isHive) {
+        options.push({ label: "From a file…", action: () => { close(); pictureFromFile(path, k.id); } });
+        if (stored) options.push({ label: "Remove", action: () => { close(); removePictures(path, [k.id]); } });
+      }
+      if (options.length) {
+        const change = el("button", "primary", "Change");
+        change.addEventListener("click", (e) => { e.stopPropagation(); showMenu(change, options); });
+        bar.append(change);
+      }
+      bar.addEventListener("click", (e) => e.stopPropagation());
+      big.append(img, bar);
+      big.title = "Click to go back (← → for the other pictures)";
+      const close = () => { big.remove(); document.removeEventListener("keydown", keys, true); };
+      const keys = (e) => {
+        const step = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
+        if (e.key === "Escape") { e.stopPropagation(); close(); }
+        else if (step) { e.preventDefault(); e.stopPropagation(); close(); bigPicture((n + step + shown.length) % shown.length); }
+      };
+      document.addEventListener("keydown", keys, true);
+      big.addEventListener("click", close);
+      document.body.append(big);
+    };
     for (const k of PICTURE_KINDS) {
       const fig = el("figure", "info-pic");
       const box = el("div", `info-pic-box art sys-${info.system}`);
@@ -138,24 +175,13 @@ async function infoDialog(path) {
       } else if (k.id === "boxart") {
         fillArt(box, info.system, info.title).then(() => { if (box.classList.contains("has-art")) { box.replaceChildren(); box.title = isHive ? "Shown from this computer's box-art cache, not stored in the file" : "From libretro-thumbnails (a .chd can't hold pictures)"; } });
       }
+      // A click on a picture or its name shows it large, with a Change button.
+      const n = shown.length;
+      shown.push({ k, box, stored });
+      fig.classList.add("clickable");
+      fig.title = `Show the ${k.name.toLowerCase()} large`;
+      fig.addEventListener("click", () => bigPicture(n));
       fig.append(box, el("figcaption", null, k.name));
-      if (isHive) {
-        const acts = el("div", "info-pic-actions");
-        if (k.id === "boxart") {
-          const lib1 = el("button", "small link pic-action", "From libretro…");
-          lib1.addEventListener("click", () => changeArt(info.system, info.title, path));
-          acts.append(lib1);
-        }
-        const file = el("button", "small link pic-action", "From a file…");
-        file.addEventListener("click", () => pictureFromFile(path, k.id));
-        acts.append(file);
-        if (stored) {
-          const rm = el("button", "small link pic-action", "Remove");
-          rm.addEventListener("click", () => removePictures(path, [k.id]));
-          acts.append(rm);
-        }
-        fig.append(acts);
-      }
       pics.append(fig);
     }
     m.append(pics);
@@ -271,6 +297,11 @@ async function infoDialog(path) {
     const done = el("button", "primary", "Done");
     done.addEventListener("click", closeModal);
     row.append(play, show, el("span", "grow"), done);
-    m.append(row);
+    // Pictures in a column on the left, the details beside them (see .info-body).
+    const body = el("div", "info-body");
+    const main = el("div", "info-main");
+    for (const c of [...m.children]) if (c !== head && c !== pics) main.append(c);
+    body.append(pics, main);
+    m.append(body, row);
   });
 }

@@ -27,7 +27,7 @@
 }
 
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme="light"]) {
     --bg: #1a1612;
     --card: #241f19;
     --side: #201b16;
@@ -52,6 +52,32 @@
     --sys-dreamcast: #ffad57;
   }
 }
+:root[data-theme="dark"] {
+    --bg: #1a1612;
+    --card: #241f19;
+    --side: #201b16;
+    --text: #f1ebe2;
+    --muted: #a89d8f;
+    --line: #3a3229;
+    --accent: #f5b301;
+    --accent-strong: #ffc933;
+    --accent-ink: #1e1606;
+    --accent-soft: #3a2e14;
+    --ok: #5cc27d;
+    --warn: #f0a540;
+    --bad: #ef6b5b;
+    --row-hover: #2b251e;
+    --shadow: 0 1px 2px rgba(0, 0, 0, .3);
+    --sys-snes: #9d90ff;
+    --sys-megadrive: #6aa2ff;
+    --sys-megacd: #3cc7c0;
+    --sys-pcecd: #ff8a6e;
+    --sys-psx: #a3b1c2;
+    --sys-saturn: #8d9cf0;
+    --sys-dreamcast: #ffad57;
+}
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; }
 
 * { box-sizing: border-box; }
 
@@ -259,7 +285,36 @@ table { border-collapse: collapse; width: 100%; }
 .empty-state { display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 50px 20px; text-align: center; color: var(--muted); }
 
 /* ---- Settings ---- */
-.settings { display: flex; flex-direction: column; gap: 14px; max-width: 760px; }
+/* Settings: sections side by side, two to a row when the window is wide enough (one
+   when it isn't); the Folders table takes a whole row. */
+.settings {
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px; align-items: start; max-width: 1100px;
+  grid-template-areas: "title title" "general library" "general updates" "folders folders" "compress player" "about about";
+}
+.settings > .page-title { grid-area: title; }
+.set-general { grid-area: general; align-self: stretch; }
+.set-library { grid-area: library; }
+.set-updates-card { grid-area: updates; }
+.set-folders { grid-area: folders; }
+.set-compress { grid-area: compress; align-self: stretch; }
+.set-player { grid-area: player; align-self: stretch; }
+.set-about { grid-area: about; }
+/* A narrow window: one section under another. */
+@media (max-width: 700px) {
+  .settings { grid-template-columns: minmax(0, 1fr); grid-template-areas: "title" "general" "library" "updates" "folders" "compress" "player" "about"; }
+}
+.settings > .card { margin: 0; min-width: 0; }
+.folder-table { display: grid; grid-template-columns: max-content minmax(0, 1fr) minmax(0, 1fr); gap: 6px 18px; align-items: center; margin: 6px 0 4px; }
+.ft-rows { display: contents; }
+.ft-head { font-size: 12px; font-weight: 600; color: var(--muted); display: flex; align-items: center; gap: 4px; }
+.ft-sys { white-space: nowrap; }
+.ft-input { font: inherit; width: 100%; max-width: 220px; padding: 3px 8px; border-radius: 7px; border: 1px solid var(--line); background: var(--card); color: var(--text); }
+.settings .setting { padding: 6px 0; gap: 12px; }
+.settings .card > h2 { margin-bottom: 2px; }
+.about p { margin: 0; }
+/* Settings › About: the logo above, every line centred. */
+.set-about { flex-direction: column; text-align: center; }
+.set-about > div { align-items: center; }
 .setting { display: flex; align-items: center; justify-content: space-between; gap: 18px; padding: 10px 0; border-top: 1px solid var(--line); }
 .card > h2 + .setting { border-top: 0; }
 .setting > div:first-child { min-width: 0; flex: 1; }
@@ -401,7 +456,6 @@ button.plus:hover { background: var(--accent-strong); border-color: var(--accent
 .quality-ticks i.on { background: var(--accent); height: 8px; }
 .quality-ends { display: flex; justify-content: space-between; font-size: 11px; color: var(--muted); }
 .quality-note { font-size: 12px; }
-.make-card { margin-top: 12px; }
 .make-choice { display: flex; gap: 0; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; width: max-content; }
 .make-choice label { padding: 4px 14px; font-size: 13px; cursor: pointer; }
 .make-choice label + label { border-left: 1px solid var(--line); }
@@ -458,7 +512,7 @@ input[type=range] { accent-color: var(--accent); }
 
 /* ---- menus, modals, toast, drag veil ---- */
 .menu {
-  position: fixed; z-index: 50; min-width: 190px; padding: 4px;
+  position: fixed; z-index: 150; min-width: 190px; padding: 4px;
   background: var(--card); border: 1px solid var(--line); border-radius: 9px;
   box-shadow: 0 8px 28px rgba(0, 0, 0, .18);
   display: flex; flex-direction: column;
@@ -639,7 +693,7 @@ body.has-selbar #library-list { padding-bottom: 64px; }
 /* Info panel */
 .info-modal { max-height: calc(100vh - 60px); overflow: auto; }
 .info-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
-.info-pics { display: grid; grid-template-columns: 0.8fr 1fr 1fr; gap: 12px; margin: 10px 0 4px; }
+.info-pics { display: grid; grid-template-columns: 0.5625fr 1fr 1fr; gap: 12px; margin: 10px 0 4px; }
 .info-pic { margin: 0; display: flex; flex-direction: column; gap: 4px; }
 .info-pic-box { width: 100%; aspect-ratio: 4 / 3; border-radius: 8px; display: flex; align-items: center; justify-content: center; background-size: contain; background-repeat: no-repeat; background-position: center; }
 .info-pic:first-child .info-pic-box { aspect-ratio: 3 / 4; }
@@ -653,3 +707,57 @@ body.has-selbar #library-list { padding-bottom: 64px; }
 .info-facts td.mono { font-size: 12px; }
 .info-section { margin: 6px 0; }
 .info-section summary { cursor: pointer; font-weight: 600; padding: 4px 0; }
+/* Library: a system's heading hides or shows its games. */
+.lib-group-head { cursor: pointer; user-select: none; border-radius: 6px; }
+.lib-group-head:hover { color: var(--text); }
+.lib-group-chevron { display: inline-block; width: 12px; transition: transform .15s; }
+.lib-group-head.closed .lib-group-chevron { transform: rotate(-90deg); }
+/* A picture from the Info panel, shown large; a click goes back. */
+.info-pic-big { position: fixed; inset: 0; z-index: 100; cursor: zoom-out; background: rgba(0, 0, 0, .85); display: flex; flex-direction: column; padding: 24px; gap: 12px; }
+.info-pic-big-img { flex: 1; min-height: 0; background: no-repeat center / contain; display: flex; align-items: center; justify-content: center; }
+.info-pic-big-bar { display: flex; align-items: center; justify-content: center; gap: 14px; color: #fff; cursor: default; }
+.info-pic.clickable { cursor: zoom-in; }
+.info-pic figcaption { text-align: center; }
+/* ⓘ: a small bright-yellow circle with an "i"; hover for a short note, click for more. */
+.info-i { display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; min-width: 16px; padding: 0; margin: 0 2px; border: 0; border-radius: 50%; background: #ffd400; color: #2a2100; font: italic 700 11px/1 Georgia, "Times New Roman", serif; cursor: pointer; vertical-align: middle; flex: none; }
+.info-i:hover { background: #ffe14d; }
+.info-i.no-more { cursor: help; }
+.info-i:focus-visible { outline: 2px solid var(--accent, #ffd400); outline-offset: 2px; }
+.info-pop { position: fixed; z-index: 200; max-width: 340px; padding: 10px 14px; border-radius: 10px; background: var(--card, var(--bg)); color: var(--text); border: 1px solid var(--line); box-shadow: 0 8px 28px rgba(0, 0, 0, .35); font-size: 13px; line-height: 1.45; }
+.info-pop p { margin: 0; }
+.info-pop p + p { margin-top: 6px; }
+.info-pop-gap { height: 8px; }
+/* Settings: one line each, the name (hover for a note) and its ⓘ, then the control. */
+.set-name { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1; }
+.set-name b { font-weight: 600; }
+.toast-close { font-size: 16px; line-height: 1; padding: 2px 8px; }
+.quality-codecs { margin: 8px 0 0; font-size: 11px; }
+.inline-ask { margin-top: 10px; padding: 10px 12px; border: 1px solid var(--accent); border-radius: 10px; }
+.inline-ask p { margin: 0 0 8px; }
+/* Labels in text: actions look like flat buttons, keys like key caps, values like tags. */
+.ui-label { display: inline-block; padding: 0 7px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); font-size: .92em; font-weight: 600; line-height: 1.55; white-space: nowrap; color: var(--text); }
+.keys { display: inline-flex; gap: 3px; vertical-align: baseline; }
+kbd { display: inline-block; min-width: 1.5em; padding: 0 5px; border-radius: 5px; border: 1px solid var(--line); border-bottom-width: 2px; background: var(--card); font: 600 .88em/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; text-align: center; color: var(--text); }
+.vchip { display: inline-flex; align-items: center; gap: 4px; padding: 0 7px; border-radius: 999px; font-size: .86em; font-weight: 600; line-height: 1.6; white-space: nowrap; vertical-align: baseline; }
+.vchip-type { background: var(--accent-soft); color: var(--text); border: 1px solid var(--accent); }
+.vchip-value { background: var(--bg); border: 1px solid var(--line); color: var(--text); }
+.vchip-loop { background: var(--bg); border: 1px solid var(--line); }
+.vchip-path { border: 1px solid var(--line); background: var(--bg); color: var(--text); cursor: pointer; font: inherit; font-size: .9em; font-weight: 600; }
+.vchip-path svg { width: 13px; height: 13px; }
+.vchip-path:hover { border-color: var(--accent); }
+.eyebrow .vchip { text-transform: none; letter-spacing: 0; margin-right: 4px; }
+.vchip-path.unset { border-style: dashed; color: var(--muted); }
+.vchip-path.inherited { opacity: .6; }
+.vchip-path.inherited:hover { opacity: 1; }
+.folder-list { list-style: none; padding: 0; margin: 8px 0; display: flex; flex-direction: column; gap: 6px; }
+.folder-list li { display: flex; align-items: center; gap: 10px; }
+.folder-list .grow { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#library-add svg { width: 15px; height: 15px; vertical-align: -2px; }
+/* Info: the pictures side by side in one row, all the same height. */
+.info-main, .info-body { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+/* A multi-disc game in the queue: a heading, its discs indented under it. */
+.game.set-head { background: var(--accent-soft); }
+.game.set-head .game-name { font-weight: 700; }
+.game.in-set > div:nth-child(3) { padding-left: 14px; border-left: 2px solid var(--accent); }
+.find-table { grid-template-columns: max-content minmax(0, 220px) minmax(0, 1fr); }
+.find-table .select { width: 100%; }

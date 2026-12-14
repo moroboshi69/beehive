@@ -273,6 +273,7 @@ pub fn chd_library_entry(p: &Path, meta: &std::fs::Metadata) -> Option<LibraryEn
         codec: "cd".into(),
         path: p.to_string_lossy().into_owned(),
         pictures: Vec::new(),
+        discs: Vec::new(),
     })
 }
 
@@ -384,7 +385,12 @@ async fn info_after(path: PathBuf) -> Result<HiveInfo, String> {
 pub async fn hive_picture(path: String, kind: String) -> Result<tauri::ipc::Response, String> {
     let kind = kind_of(&kind)?;
     tauri::async_runtime::spawn_blocking(move || {
-        let bytes = beehive::media::read_picture(Path::new(&path), kind).map_err(|e| format!("{e:#}"))?;
+        // A multi-disc game's pictures are its first disc's.
+        let mut p = PathBuf::from(&path);
+        if beehive::multidisc::is_m3u(&p) {
+            p = beehive::multidisc::read_m3u(&p).ok().and_then(|l| l.into_iter().next()).unwrap_or(p);
+        }
+        let bytes = beehive::media::read_picture(&p, kind).map_err(|e| format!("{e:#}"))?;
         Ok(tauri::ipc::Response::new(bytes.unwrap_or_default()))
     })
     .await

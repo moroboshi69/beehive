@@ -6,6 +6,7 @@ use anyhow::{Context, Result};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
+#[derive(Clone)]
 pub struct Item {
     pub path: PathBuf,
     pub title: String,
@@ -13,12 +14,14 @@ pub struct Item {
     pub folder: PathBuf,
     /// Box art to copy beside it, if any.
     pub art: Option<PathBuf>,
+    /// Replace a file of the same name already there (else it's left as it is).
+    pub overwrite: bool,
 }
 
 #[derive(Debug, PartialEq)]
 pub enum Sent {
     Copied(u64),
-    /// The same file (same size) is already there.
+    /// A file of the same name is already there, and wasn't to be replaced.
     AlreadyThere,
 }
 
@@ -68,16 +71,28 @@ pub fn send(item: &Item, cancel: &AtomicBool) -> Result<Sent> {
     let dest = item.folder.join(name);
     std::fs::create_dir_all(&item.folder).with_context(|| format!("can't create {}", item.folder.display()))?;
     let len = std::fs::metadata(&item.path)?.len();
-    let sent = if std::fs::metadata(&dest).is_ok_and(|m| m.len() == len) {
+    let sent = if !item.overwrite && dest.exists() {
         Sent::AlreadyThere
     } else {
-        let part = item.folder.join(format!(".{}.part", name.to_string_lossy()));
-        let r = copy(&item.path, &part, cancel).and_then(|_| Ok(std::fs::rename(&part, &dest)?));
-        if r.is_err() {
-            let _ = std::fs::remove_file(&part);
+        // A multi-disc game's .m3u: its discs first (in the same places beside it, the
+        // hidden folder kept), then the playlist, so the game never shows half there.
+        let mut total = len;
+        if beehive::multidisc::is_m3u(&item.path) {
+            let from = beehive::msu::folder_of(&item.path);
+            for disc in beehive::multidisc::read_m3u(&item.path)? {
+                let rel = disc.strip_prefix(from).with_context(|| {
+                    format!("{} lists a disc outside its folder ({})", item.path.display(), disc.display())
+                })?;
+                let to = item.folder.join(rel);
+                let size = std::fs::metadata(&disc).with_context(|| format!("can't find {}", disc.display()))?.len();
+                if item.overwrite || !to.exists() || std::fs::metadata(&to).map(|m| m.len()).unwrap_or(0) != size {
+                    copy_whole(&disc, &to, cancel)?;
+                    total += size;
+                }
+            }
         }
-        r.with_context(|| format!("can't copy to {}", dest.display()))?;
-        Sent::Copied(len)
+        copy_whole(&item.path, &dest, cancel)?;
+        Sent::Copied(total)
     };
     if let Some(art) = &item.art {
         let stem = Path::new(name).file_stem().unwrap().to_string_lossy().into_owned();
@@ -94,6 +109,19 @@ pub fn send(item: &Item, cancel: &AtomicBool) -> Result<Sent> {
         }
     }
     Ok(sent)
+}
+
+/// Copies `from` to `to` by way of a hidden `.part` file beside it, so a copy cut short
+/// never looks finished.
+fn copy_whole(from: &Path, to: &Path, cancel: &AtomicBool) -> Result<()> {
+    let dir = to.parent().context("no folder")?;
+    std::fs::create_dir_all(dir).with_context(|| format!("can't create {}", dir.display()))?;
+    let part = dir.join(format!(".{}.part", to.file_name().context("no file name")?.to_string_lossy()));
+    let r = copy(from, &part, cancel).and_then(|_| Ok(std::fs::rename(&part, to)?));
+    if r.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+    r.with_context(|| format!("can't copy to {}", to.display()))
 }
 
 fn copy(from: &Path, to: &Path, cancel: &AtomicBool) -> Result<()> {
@@ -218,10 +246,15 @@ mod tests {
             title: "Game".into(),
             folder: dir.join("sd/roms/segacd"),
             art: Some(dir.join("art.png")),
+            overwrite: false,
         };
         let no = AtomicBool::new(false);
         assert_eq!(send(&item, &no).unwrap(), Sent::Copied(10));
         assert_eq!(send(&item, &no).unwrap(), Sent::AlreadyThere);
+        // A different file of the same name is left alone unless it's to be replaced.
+        std::fs::write(dir.join("sd/roms/segacd/Game.hive"), b"old").unwrap();
+        assert_eq!(send(&item, &no).unwrap(), Sent::AlreadyThere);
+        assert_eq!(send(&Item { overwrite: true, ..item.clone() }, &no).unwrap(), Sent::Copied(10));
         assert_eq!(std::fs::read(dir.join("sd/roms/segacd/Game.hive")).unwrap(), b"hive bytes");
         assert!(dir.join("sd/roms/segacd/images/Game-image.png").is_file());
         let list = std::fs::read_to_string(dir.join("sd/roms/segacd/gamelist.xml")).unwrap();

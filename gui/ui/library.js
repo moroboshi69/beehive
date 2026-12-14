@@ -9,7 +9,9 @@ const library = { entries: saved("libraryEntries", null), scanning: false, scann
 const libChecks = saved("libraryChecks", {});
 const checkRun = { running: false, stop: false, done: 0, total: 0 };
 
-async function scanLibrary() {
+// `quiet`: the periodic look (below), which only redraws when something changed.
+async function scanLibrary(quiet = false) {
+  if (quiet && (library.scanning || !settings.libraryFolders.length)) return;
   if (!settings.libraryFolders.length) {
     // First visit: offer the folders compressed games already go to.
     const guesses = [settings.dest, ...Object.values(settings.systemDest)].filter(Boolean);
@@ -17,18 +19,30 @@ async function scanLibrary() {
   }
   if (!settings.libraryFolders.length) { library.entries = []; renderLibrary(); return; }
   library.scanning = true;
-  renderLibrary();
+  if (!quiet) renderLibrary();
+  const before = JSON.stringify(library.entries);
   try {
     library.entries = await invoke("scan_library", { folders: settings.libraryFolders });
     save("libraryEntries", library.entries);
   } catch (e) {
-    toast(`Couldn't read the library: ${e}`, true);
+    if (!quiet) toast(`Couldn't read the library: ${e}`, true);
     library.entries = library.entries || [];
   }
   library.scanning = false;
   library.scannedAt = Date.now();
-  renderLibrary();
+  if (!quiet || JSON.stringify(library.entries) !== before) {
+    // Games deleted meanwhile (in Finder, say) leave the choice too.
+    const here = new Set(library.entries.map((e) => e.path));
+    for (const p of [...libSel]) if (!here.has(p)) libSel.delete(p);
+    if (currentView === "library") renderLibrary();
+  }
 }
+
+// Files added or deleted outside the app show up on their own: the library folders are
+// looked at again every 10 seconds while the Library is on screen, and whenever the app
+// comes back to the front. (Unchanged files aren't read again, so this is cheap.)
+setInterval(() => { if (settings.watchLibrary && currentView === "library" && !document.hidden) scanLibrary(true); }, 10_000);
+window.addEventListener("focus", () => { if (settings.watchLibrary && currentView === "library") scanLibrary(true); });
 
 async function addLibraryFolder() {
   const path = await T.dialog.open({ directory: true, multiple: true, title: "Add folders of .hive and .chd files to the library" });
@@ -67,18 +81,15 @@ function checkState(e) {
 }
 
 function renderLibrary() {
-  const chips = $("library-folders");
-  chips.replaceChildren();
-  for (const f of settings.libraryFolders) {
-    const c = el("span", "chip");
-    c.title = f;
-    c.append(el("span", "chip-text", baseName(f) || f));
-    c.append(iconButton(`Stop looking in ${f}`, "×", () => {
-      saveSetting("libraryFolders", settings.libraryFolders.filter((x) => x !== f));
-      scanLibrary();
-    }));
-    chips.append(c);
-  }
+  // The folders: one button ("3 folders") that opens their list, instead of a row of them.
+  const nf = settings.libraryFolders.length;
+  const add = $("library-add");
+  add.replaceChildren();
+  add.insertAdjacentHTML("beforeend", FOLDER_ICON);
+  add.append(nf ? ` ${plural(nf, "folder")}` : " Add folder…");
+  add.title = nf ? `The Library lists games from: ${settings.libraryFolders.map(pathText).join(", ")}\nClick to add or remove folders` : "Add a folder of .hive and .chd files";
+  add.classList.toggle("primary", !nf);
+  $("library-folders").classList.add("hidden");
   $("library-sort").value = settings.librarySort;
   $("library-as-list").setAttribute("aria-pressed", String(settings.libraryView !== "grid"));
   $("library-as-grid").setAttribute("aria-pressed", String(settings.libraryView === "grid"));
@@ -109,8 +120,22 @@ function renderLibrary() {
     list.append(empty);
     return;
   }
-  if (entries.length && !shown.length) list.append(el("p", "muted pad", "Nothing matches."));
-  if (!library.scanning && !entries.length && settings.libraryFolders.length) list.append(el("p", "muted pad", "No .hive or .chd files in these folders yet."));
+  if (entries.length && !shown.length) {
+    const none = el("div", "empty-state");
+    none.append(el("p", null, "Nothing matches."));
+    const clear = el("button", null, "Clear the search");
+    clear.addEventListener("click", () => { $("library-filter").value = ""; save("libraryFilter", ""); renderLibrary(); });
+    none.append(clear);
+    list.append(none);
+  }
+  if (!library.scanning && !entries.length && settings.libraryFolders.length) {
+    const none = el("div", "empty-state");
+    none.append(el("p", null, "No .hive or .chd files in these folders yet."));
+    const go = el("button", "primary", "Compress games");
+    go.addEventListener("click", () => showView("compress"));
+    none.append(go);
+    list.append(none);
+  }
   // By system: a heading per system. Any other order: one list.
   const groups = settings.librarySort === "system"
     ? SYSTEM_ORDER.map((sys) => [sys, shown.filter((e) => e.system === sys)]).filter(([, g]) => g.length)
@@ -118,11 +143,24 @@ function renderLibrary() {
   for (const [sys, games] of groups) {
     if (!games.length) continue;
     const group = el("section", "lib-group");
+    const closed = sys && libClosed.has(sys);
     if (sys) {
-      const h = el("h3", "section-title");
-      h.append(systemBadge(sys), ` ${plural(games.length, "game")}`);
+      const h = el("h3", `section-title lib-group-head${closed ? " closed" : ""}`);
+      h.tabIndex = 0;
+      h.setAttribute("role", "button");
+      h.setAttribute("aria-expanded", String(!closed));
+      h.title = closed ? "Show these games" : "Hide these games";
+      h.append(el("span", "lib-group-chevron", "▾"), systemBadge(sys), ` ${plural(games.length, "game")}`);
+      const flip = () => {
+        if (libClosed.has(sys)) libClosed.delete(sys); else libClosed.add(sys);
+        save("libraryClosed", [...libClosed]);
+        renderLibrary();
+      };
+      h.addEventListener("click", flip);
+      h.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); flip(); } });
       group.append(h);
     }
+    if (closed) { list.append(group); continue; }
     const grid = settings.libraryView === "grid";
     const ul = el("ul", grid ? "lib-grid" : "lib-list");
     for (const g of games) {
@@ -139,6 +177,8 @@ function renderLibrary() {
 // everything from the last one clicked, ⌘A takes every game shown, Esc or a click on
 // empty space lets go. The art box on the left opens a game in the Player.
 const libSel = new Set();
+// The systems whose games are hidden (their heading clicked), kept between runs.
+const libClosed = new Set(saved("libraryClosed", []));
 let libAnchor = null;
 
 function selectedEntries() {
@@ -165,6 +205,10 @@ function pickRow(g, e) {
     if (libSel.has(g.path)) libSel.delete(g.path);
     else libSel.add(g.path);
     libAnchor = g.path;
+  } else if (libSel.size === 1 && libSel.has(g.path)) {
+    // A click on the one chosen game lets it go.
+    libSel.clear();
+    libAnchor = null;
   } else {
     libSel.clear();
     libSel.add(g.path);
@@ -241,10 +285,11 @@ function libTracks(g) {
     const row = el("li", "lib-track");
     row.tabIndex = 0;
     row.title = "Play from this track (right-click: add to a playlist)";
-    const playing = sameTrack(player.current(), it);
-    if (playing) row.classList.add("playing");
+    row.dataset.hive = it.hive;
+    row.dataset.number = String(it.number);
+    if (sameTrack(player.current(), it)) row.classList.add("playing");
     row.append(el("span", "num muted", String(it.number)), el("span", "lib-track-name", trackName(it)), el("span", "num muted", duration(it.seconds)));
-    const go = () => play(items, i, { kind: "hive", path: info.path });
+    const go = () => { play(items, i, { kind: "hive", path: info.path }); markPlayingTracks(it); };
     row.addEventListener("click", go);
     row.addEventListener("keydown", (e) => { if (e.key === "Enter") go(); });
     row.addEventListener("contextmenu", (e) => { e.preventDefault(); playlistMenu(row, [it]); });
@@ -254,8 +299,24 @@ function libTracks(g) {
   return li;
 }
 
+// Highlights the track playing (or about to) in the Library's open games, at once: the
+// rest of the page needn't be drawn again for it.
+function markPlayingTracks(it = player.current()) {
+  for (const r of document.querySelectorAll("#library-list .lib-track")) {
+    r.classList.toggle("playing", !!it && r.dataset.hive === it.hive && r.dataset.number === String(it.number));
+  }
+}
+
 // Opens a game in the Player and plays its music from the first track.
 async function playGame(path) {
+  // A multi-disc game: the music of every disc, one after another.
+  if (/\.m3u$/i.test(path)) {
+    const discs = await playlistDiscs(path);
+    await openHiveInPlayer(path);
+    const items = discs.flatMap((d) => { const info = lib.hives.get(d); return info ? info.tracks.map((t) => trackItem(info, t)) : []; });
+    if (items.length) play(items, 0, { kind: "hive", path: discs[0] });
+    return;
+  }
   await openHiveInPlayer(path);
   const info = lib.hives.get(path);
   if (!info || !info.tracks.length) return;
@@ -263,10 +324,16 @@ async function playGame(path) {
 }
 
 async function addGameToPlaylist(anchor, g) {
-  const info = await hiveInfo(g.path);
-  if (!info) return;
-  if (!info.tracks.length) { toast(`${g.title} has no music tracks.`, false, 3000); return; }
-  playlistMenu(anchor, info.tracks.map((t) => trackItem(info, t)));
+  // A multi-disc game: every disc's tracks.
+  const infos = [];
+  for (const f of g.discs && g.discs.length ? g.discs : [g.path]) {
+    const info = await hiveInfo(f);
+    if (!info) return;
+    infos.push(info);
+  }
+  const items = infos.flatMap((info) => info.tracks.map((t) => trackItem(info, t)));
+  if (!items.length) { toast(`${g.title} has no music tracks.`, false, 3000); return; }
+  playlistMenu(anchor, items);
 }
 
 function libRow(g, showSystem) {
@@ -279,10 +346,10 @@ function libRow(g, showSystem) {
   thumb.innerHTML = PLAY_ICON;
   thumb.title = "Play this game's music";
   thumb.setAttribute("role", "button");
-  thumb.setAttribute("aria-label", `Play ${g.title}'s music in the Player`);
+  thumb.setAttribute("aria-label", `Play ${g.title}'s music in the Music Player`);
   lazyArt(thumb, g.system, g.title, g.path, embeddedArt(g));
   const name = el("div", "lib-name");
-  name.append(el("div", "game-name", g.title), el("div", "game-sub", showSystem ? `${SYSTEMS[g.system] || ""} · ${g.path}` : g.path));
+  name.append(el("div", "game-name", g.title), el("div", "game-sub", [showSystem ? SYSTEMS[g.system] : "", discCount(g), g.path].filter(Boolean).join(" · ")));
   const music = el("div", "muted num", g.tracks ? `${plural(g.tracks, "track")} · ${duration(g.seconds)}` : "no music");
   const size = el("div", "num lib-size");
   size.append(el("div", null, bytes(g.bytes)));
@@ -339,7 +406,7 @@ function libCard(g) {
   const play = el("button", "card-play");
   play.innerHTML = PLAY_ICON;
   play.title = "Play this game's music";
-  play.setAttribute("aria-label", `Play ${g.title}'s music in the Player`);
+  play.setAttribute("aria-label", `Play ${g.title}'s music in the Music Player`);
   play.tabIndex = -1;
   play.addEventListener("click", (e) => { e.stopPropagation(); playGame(g.path); });
   const more = iconButton("More", MORE_ICON, (e) => { if (e) e.stopPropagation(); rowMenu(more, g); });
@@ -385,22 +452,30 @@ function libCard(g) {
 function chosenMenu(anchor) {
   const list = selectedEntries();
   showMenu(anchor, [
-    { label: `Send ${plural(list.length, "game")} to device…`, action: () => sendDialog(list) },
+    { label: `Send ${plural(list.length, "game")} to Device…`, action: () => sendDialog(list) },
     { label: `Check ${plural(list.length, "file")}`, action: () => checkAll(list) },
     { label: "Move to Trash…", action: () => trashChosen(list) },
     { label: "Clear the choice", action: clearSelection },
   ]);
 }
 
+// A multi-disc game (.m3u): "2 discs". Its first disc stands in for it where one file is
+// needed (Info, box art, Extract).
+function discCount(g) { return g.discs && g.discs.length ? `${g.discs.length} discs` : ""; }
+function fileOf(g) { return g.discs && g.discs.length ? g.discs[0] : g.path; }
+function isHiveGame(g) { return /\.hive$/i.test(fileOf(g)); }
+
 function rowMenu(anchor, g) {
+  const f = fileOf(g);
   showMenu(anchor, [
     { label: "Play", action: () => playGame(g.path) },
-    { label: "Open in the Player", action: () => openHiveInPlayer(g.path) },
-    { label: "Info…", action: () => infoDialog(g.path) },
+    { label: "Open in the Music Player", action: () => openHiveInPlayer(g.path) },
+    { label: g.discs && g.discs.length ? "Info (disc 1)…" : "Info…", action: () => infoDialog(f) },
     { label: "Add to playlist…", action: () => addGameToPlaylist(anchor, g) },
-    { label: "Change box art…", action: () => changeArt(g.system, g.title, /\.hive$/i.test(g.path) ? g.path : null) },
-    { label: "Check this file", action: () => checkAll([g]) },
-    { label: "Send to device…", disabled: !/\.hive$/i.test(g.path), action: () => sendDialog([g]) },
+    { label: "Change box art…", action: () => changeArt(g.system, g.title, isHiveGame(g) ? f : null) },
+    { label: g.discs && g.discs.length ? "Check these files" : "Check this file", action: () => checkAll([g]) },
+    ...(isHiveGame(g) ? [{ label: g.discs && g.discs.length ? "Extract disc 1…" : "Extract…", action: async () => { const info = await hiveInfo(f); if (info) extractDialog(info); } }] : []),
+    { label: "Send to Device…", disabled: !isHiveGame(g), action: () => sendDialog([g]) },
     { label: "Show in Finder", action: () => reveal(g.path) },
   ]);
 }
@@ -629,6 +704,7 @@ function changeArt(system, title, hivePath) {
       if (button) button.classList.add("on");
       preview.style.backgroundImage = "";
       preview.classList.remove("has-art");
+      preview.title = "";
       try {
         const f = choice.file || (await invoke("art_picture", { system, name: choice.name })).file;
         if (picked !== choice) return;
@@ -656,7 +732,22 @@ function changeArt(system, title, hivePath) {
       }
     };
     search.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(list, 250); });
-    list();
+    list().then(() => {
+      // The name chosen before, if it's in the list, is marked as the one in use.
+      const c = artChoice[key];
+      if (!c || !c.name || picked) return;
+      const b = [...names.querySelectorAll(".art-name")].find((x) => x.textContent === c.name);
+      if (b) { b.classList.add("on"); b.scrollIntoView({ block: "nearest" }); }
+    });
+    // Start on the box art shown now (stored in the .hive, else the cached one), if any.
+    (async () => {
+      const url = (hivePath && await hivePictureUrl(hivePath, "boxart")) || (!(artChoice[key] && artChoice[key].none) && await artUrl(system, title));
+      if (!url || picked || !preview.isConnected) return;
+      preview.style.backgroundImage = `url("${url}")`;
+      preview.classList.add("has-art");
+      preview.textContent = "";
+      preview.title = "The box art in use now";
+    })();
     file.addEventListener("click", async () => {
       const path = await T.dialog.open({ title: "Choose box art", filters: [{ name: "Pictures", extensions: ["png", "jpg", "jpeg", "webp"] }] });
       if (path) show({ file: path });
@@ -686,7 +777,7 @@ function changeArt(system, title, hivePath) {
 // Games go into <device folder>/<system folder> (Settings), e.g. roms/segacd on a
 // Knulli or Batocera card, with box art and gamelist.xml entries if wanted.
 function sendDialog(games) {
-  games = games.filter((g) => /\.hive$/i.test(g.path)); // a .chd isn't for the Beehive cores
+  games = games.filter(isHiveGame); // a .chd isn't for the Beehive cores
   if (!games.length) { toast("Only .hive files can be sent to a device."); return; }
   let root = settings.deviceRoot;
   let withArt = settings.deviceArt;
@@ -694,12 +785,18 @@ function sendDialog(games) {
   let sending = false;
   openModal((m) => {
     m.classList.add("wide-modal");
-    m.append(el("h2", null, games.length === 1 ? `Send ${games[0].title} to a device` : "Send to device"));
+    m.append(el("h2", null, games.length === 1 ? `Send ${games[0].title} to a device` : "Send to Device"));
     m.append(el("p", "muted", "Copies .hive files into each system's folder on your handheld or its SD card. Games already there are skipped."));
     const where = el("div", "path-row");
-    const p = el("span", "path", root ? pathText(root) : "Choose the device's roms folder");
-    const choose = el("button", "small", "Choose…");
-    where.append(p, choose);
+    const pickRoot = async () => {
+      const d = await chooseFolder("The device's roms folder", root);
+      if (d) { root = d; saveSetting("deviceRoot", d); where.replaceChildren(pathChip(root, pickRoot)); refresh(); }
+    };
+    where.append(pathChip(root, pickRoot));
+    const find = el("button", "link small", "Find folders…");
+    find.title = "Look at the folders on your handheld's card and propose the one for each system";
+    find.addEventListener("click", () => { closeModal(); findDeviceFolders(() => sendDialog(games)); });
+    where.append(find);
     m.append(el("div", "dest-label", "Device folder (its roms folder, or one system's folder)"), where);
     const folders = el("p", "muted small");
     folders.textContent = `Into each system's folder there, whatever its case or usual name (SNES, MD, SEGACD, PCECD…); if there's none: ${SYSTEM_ORDER.map((s) => `${SYSTEMS[s]} → ${settings.deviceFolders[s]}`).join(", ")} (change these in Settings).`;
@@ -739,10 +836,6 @@ function sendDialog(games) {
       go.disabled = sending || !root || !list.length;
       go.textContent = list.length ? `Send ${plural(list.length, "game")} (${bytes(size)})` : "Send";
     };
-    choose.addEventListener("click", async () => {
-      const d = await T.dialog.open({ directory: true, title: "The device's roms folder", defaultPath: root || undefined });
-      if (d) { root = d; p.textContent = pathText(d); saveSetting("deviceRoot", d); refresh(); }
-    });
     cancel.addEventListener("click", () => { if (sending) invoke("cancel_send"); else closeModal(); });
     go.addEventListener("click", async () => {
       sending = true;
@@ -762,6 +855,20 @@ function sendDialog(games) {
           let a = null;
           if (withArt && settings.boxArt) { try { a = await artFile(g.system, g.title); } catch { a = null; } }
           items.push({ path: g.path, title: g.title, system: g.system, art: a });
+        }
+        // Games already on the device: asked about one by one (Skip first), unless
+        // Settings says to always skip or always overwrite.
+        const mode = settings.deviceExisting || "ask";
+        if (mode !== "skip") {
+          const there = await invoke("on_device", { items, root, folders: settings.deviceFolders });
+          const many = there.filter(Boolean).length > 1;
+          let all = mode === "overwrite" ? "overwrite" : null;
+          for (let i = 0; i < items.length; i++) {
+            if (!there[i]) continue;
+            let a = all || await askOnDevice(status, items[i].title, many);
+            if (a === "skipAll" || a === "overwriteAll") { all = a === "skipAll" ? "skip" : "overwrite"; a = all; }
+            items[i].overwrite = a === "overwrite";
+          }
         }
         const r = await invoke("send_to_device", { items, root, folders: settings.deviceFolders });
         const parts = [];
@@ -817,9 +924,42 @@ document.addEventListener("keydown", (e) => {
     clearSelection();
   }
 });
-$("library-add").addEventListener("click", addLibraryFolder);
+$("library-add").addEventListener("click", () => (settings.libraryFolders.length ? libraryFoldersDialog() : addLibraryFolder()));
+
+// The Library's folders, to add to or take out of (the files stay where they are).
+function libraryFoldersDialog() {
+  openModal((m) => {
+    m.append(el("h2", null, "Library folders"));
+    m.append(el("p", "muted small", "Every .hive and .chd in these folders, and the folders inside them, shows in the Library."));
+    const ul = el("ul", "folder-list");
+    const draw = () => {
+      ul.replaceChildren();
+      for (const f of settings.libraryFolders) {
+        const li = el("li");
+        const swap = async () => {
+          const d = await chooseFolder("Use this folder instead", f);
+          if (d) { saveSetting("libraryFolders", settings.libraryFolders.map((x) => (x === f ? d : x))); draw(); scanLibrary(); }
+        };
+        const remove = () => { saveSetting("libraryFolders", settings.libraryFolders.filter((x) => x !== f)); draw(); scanLibrary(); };
+        li.append(pathChip(f, swap, [{ label: "Stop looking here", action: remove }]), el("span", "muted small grow", pathText(f)), iconButton(`Stop looking in ${f}`, "×", remove));
+        ul.append(li);
+      }
+    };
+    draw();
+    m.append(ul);
+    const row = el("div", "modal-actions");
+    const add = el("button", null, "Add folder…");
+    add.addEventListener("click", async () => { await addLibraryFolder(); draw(); });
+    const done = el("button", "primary", "Done");
+    done.addEventListener("click", closeModal);
+    row.append(add, el("span", "grow"), done);
+    m.append(row);
+  });
+}
 $("library-rescan").addEventListener("click", scanLibrary);
-$("library-filter").addEventListener("input", renderLibrary);
+// The search is kept between runs, like the sort.
+$("library-filter").value = saved("libraryFilter", "");
+$("library-filter").addEventListener("input", () => { save("libraryFilter", $("library-filter").value); renderLibrary(); });
 for (const [id, v] of [["library-as-list", "list"], ["library-as-grid", "grid"]]) {
   $(id).addEventListener("click", () => { if (settings.libraryView !== v) { saveSetting("libraryView", v); renderLibrary(); } });
 }
@@ -834,7 +974,7 @@ $("library-more").addEventListener("click", (e) => {
       : { label: "Check every file", action: () => checkAll() },
     { label: "Find duplicates…", action: duplicatesDialog },
     "-",
-    { label: filtered ? `Send ${plural(shown.length, "shown game")} to device…` : "Send to device…", disabled: !shown.length, action: () => sendDialog(shown) },
+    { label: filtered ? `Send ${plural(shown.length, "shown game")} to Device…` : "Send to Device…", disabled: !shown.length, action: () => sendDialog(shown) },
     "-",
     { label: filtered ? "Choose the shown games  ⌘A" : "Choose every game  ⌘A", disabled: !shown.length, action: () => { for (const x of shown) libSel.add(x.path); renderLibrary(); } },
   ]);
@@ -844,3 +984,48 @@ viewHooks.library = () => {
   renderLibrary();
   if (!library.scannedAt || Date.now() - library.scannedAt > 60_000) scanLibrary();
 };
+
+// Shows a game in the Library, chosen and scrolled to (from the Compress page's finished
+// games). A file outside the library folders gets a word saying so.
+async function showInLibrary(path) {
+  showView("library");
+  await scanLibrary(true);
+  if (!library.entries.some((e) => e.path === path)) {
+    toast(`${baseName(path)} isn't in a library folder.`, false, 6000, { label: "Add its folder", run: () => {
+      saveSetting("libraryFolders", [...settings.libraryFolders, path.replace(/[\\/][^\\/]*$/, "")]);
+      showInLibrary(path);
+    } });
+    return;
+  }
+  const e = library.entries.find((x) => x.path === path);
+  if ($("library-filter").value) { $("library-filter").value = ""; save("libraryFilter", ""); }
+  if (libClosed.has(e.system)) { libClosed.delete(e.system); save("libraryClosed", [...libClosed]); }
+  libSel.clear();
+  libSel.add(path);
+  libAnchor = path;
+  renderLibrary();
+  const row = [...document.querySelectorAll("#library-list [data-path]")].find((r) => r.dataset.path === path);
+  if (row) { row.scrollIntoView({ block: "center" }); row.focus(); }
+}
+
+// Asks, inside the Send to Device window, what to do with a game already on the device.
+// Resolves "skip", "overwrite", or (sending several) "skipAll" or "overwriteAll".
+function askOnDevice(after, title, many) {
+  return new Promise((resolve) => {
+    const box = el("div", "inline-ask");
+    const q = el("p");
+    q.append(el("b", null, title), " is already on the device.");
+    const row = el("div", "modal-actions");
+    const btn = (label, answer, primary) => {
+      const b = el("button", primary ? "primary" : null, label);
+      b.addEventListener("click", () => { box.remove(); resolve(answer); });
+      return b;
+    };
+    const skip = btn("Skip", "skip", true);
+    if (many) row.append(btn("Overwrite all", "overwriteAll"), btn("Skip all", "skipAll"));
+    row.append(el("span", "grow"), btn("Overwrite", "overwrite"), skip);
+    box.append(q, row);
+    after.after(box);
+    skip.focus();
+  });
+}

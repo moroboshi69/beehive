@@ -15,6 +15,7 @@ pub mod manifest;
 pub mod measure;
 pub mod media;
 pub mod msu;
+pub mod multidisc;
 pub mod pack;
 pub mod seekable;
 pub mod testpack;

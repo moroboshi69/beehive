@@ -2,70 +2,109 @@
 "use strict";
 
 function renderSettings() {
-  $("set-dest").textContent = settings.dest ? pathText(settings.dest) : "Not chosen yet";
+  $("set-dest").replaceChildren(pathChip(settings.dest, async () => {
+    const d = await chooseFolder("Save compressed games to", settings.dest);
+    if (d) { saveSetting("dest", d); renderSettings(); if (typeof renderCompress === "function") renderCompress(); }
+  }));
   $("set-dest").title = settings.dest || "";
+  // One row per system: where its games are saved, and its folder on the device.
   const box = $("system-dests");
   box.replaceChildren();
   for (const sys of [...SYSTEM_ORDER, ...CHD_SYSTEMS]) {
-    const row = el("div", "setting");
-    const label = el("div");
-    label.append(el("b", null, `${SYSTEMS[sys]} games`));
-    row.append(label);
-    const path = el("div", "path-row");
+    const name = el("div", "ft-sys");
+    name.append(valueChip(sys));
+    const save = el("div");
     const own = settings.systemDest[sys];
-    const p = el("span", "path", own ? pathText(own) : "Same as the default folder");
-    p.title = own || "";
-    const choose = el("button", "small", "Choose…");
-    choose.addEventListener("click", async () => {
-      const d = await T.dialog.open({ directory: true, title: `Save ${SYSTEMS[sys]} games to`, defaultPath: own || settings.dest || undefined });
+    const pick = async () => {
+      const d = await chooseFolder(`Save ${SYSTEMS[sys]} games to`, own || settings.dest);
       if (d) { saveSetting("systemDest", { ...settings.systemDest, [sys]: d }); renderSettings(); }
-    });
-    path.append(p, choose);
-    if (own) {
-      const clear = el("button", "small ghost", "Use default");
-      clear.addEventListener("click", () => {
-        const next = { ...settings.systemDest };
-        delete next[sys];
-        saveSetting("systemDest", next);
-        renderSettings();
-      });
-      path.append(clear);
+    };
+    const useDefault = () => {
+      const next = { ...settings.systemDest };
+      delete next[sys];
+      saveSetting("systemDest", next);
+      renderSettings();
+    };
+    if (own) save.append(pathChip(own, pick, [{ label: "Use the default folder", action: useDefault }]));
+    else {
+      // No folder of its own: the default's label, greyed; a click gives it its own.
+      const c = pathChip(settings.dest, pick);
+      c.classList.add("inherited");
+      c.title = `Same as the default folder${settings.dest ? ` (${pathText(settings.dest)})` : ""}\nClick to choose a folder for ${SYSTEMS[sys]} games`;
+      save.append(c);
     }
-    row.append(path);
-    box.append(row);
+    const device = el("div");
+    if (settings.deviceFolders[sys] !== undefined) {
+      const input = el("input", "ft-input");
+      input.value = settings.deviceFolders[sys];
+      input.title = `The folder ${SYSTEMS[sys]} games go into on the device`;
+      input.setAttribute("aria-label", `Device folder for ${SYSTEMS[sys]} games`);
+      input.addEventListener("change", () => {
+        const v = input.value.trim().replace(/^[\\/]+|[\\/]+$/g, "");
+        if (!v) { input.value = settings.deviceFolders[sys]; return; }
+        saveSetting("deviceFolders", { ...settings.deviceFolders, [sys]: v });
+      });
+      device.append(input);
+    } else {
+      const none = el("span", "muted small", "—");
+      none.title = "Send to Device copies .hive files only";
+      device.append(none);
+    }
+    box.append(name, save, device);
   }
   $("set-loop").value = String(settings.loopCount);
+  $("set-theme").value = settings.theme;
+  $("set-open-on").value = settings.openOn;
+  $("set-watch").checked = !!settings.watchLibrary;
+  $("set-existing").value = settings.existingFile;
+  $("set-notify").checked = !!settings.notifyDone;
+  $("set-fade").value = String(settings.fadeSeconds);
+  $("set-resume").checked = !!settings.resumeOnStart;
+  $("set-after-game").value = settings.afterGame;
+  $("set-device-existing").value = settings.deviceExisting;
+  // The Library's folders, each with its × to stop looking there.
+  const lf = $("set-library-folders");
+  lf.replaceChildren();
+  if (!settings.libraryFolders.length) lf.append(el("span", "muted small", "None yet"));
+  for (const f of settings.libraryFolders) {
+    const c = el("span", "chip");
+    c.title = f;
+    c.append(el("span", "chip-text", baseName(f) || f));
+    c.append(iconButton(`Stop looking in ${f}`, "×", () => {
+      saveSetting("libraryFolders", settings.libraryFolders.filter((x) => x !== f));
+      renderSettings();
+      scanLibrary(true);
+    }));
+    lf.append(c);
+  }
   $("set-parallel").value = String(settings.parallel);
   $("set-trash").checked = !!settings.trashOriginals;
+  $("set-group-discs").checked = settings.groupDiscs !== false;
   const sc = $("shortcuts");
   if (!sc.children.length) {
     for (const [keys, what] of SHORTCUTS) {
       const tr = el("tr");
-      tr.append(el("td", "keys", keys), el("td", null, what));
+      const k = el("td", "keys-cell");
+      // "⌘← / ⌘→" → key caps: ⌘ ← or ⌘ →; "↑ / ↓, Return" → ↑ or ↓, Return.
+      keys.split(/\s*\/\s*/).forEach((part, n) => {
+        if (n) k.append(" or ");
+        part.split(/,\s*/).forEach((p, m) => {
+          if (m) k.append(", ");
+          k.append(keyCaps(p.replace(/^⌘(.)/, "⌘ $1").replace(/\s*–\s*/, " – ")));
+        });
+      });
+      tr.append(k, el("td", null, what));
       sc.append(tr);
     }
   }
   $("set-updates").checked = settings.autoUpdate;
   $("set-art").checked = !!settings.boxArt;
   $("set-embed").checked = saved("embedMedia", true);
-  $("set-device").textContent = settings.deviceRoot ? pathText(settings.deviceRoot) : "Not chosen yet";
+  $("set-device").replaceChildren(pathChip(settings.deviceRoot, async () => {
+    const d = await chooseFolder("The device's roms folder", settings.deviceRoot);
+    if (d) { saveSetting("deviceRoot", d); renderSettings(); }
+  }));
   $("set-device").title = settings.deviceRoot || "";
-  const df = $("device-folders");
-  df.replaceChildren();
-  for (const sys of SYSTEM_ORDER) {
-    const row = el("label", "device-row");
-    row.append(el("span", null, `${SYSTEMS[sys]} games go into the folder`));
-    const input = el("input");
-    input.value = settings.deviceFolders[sys];
-    input.setAttribute("aria-label", `Device folder for ${SYSTEMS[sys]} games`);
-    input.addEventListener("change", () => {
-      const v = input.value.trim().replace(/^[\\/]+|[\\/]+$/g, "");
-      if (!v) { input.value = settings.deviceFolders[sys]; return; }
-      saveSetting("deviceFolders", { ...settings.deviceFolders, [sys]: v });
-    });
-    row.append(input);
-    df.append(row);
-  }
 }
 
 // ---------- updates ----------
@@ -128,7 +167,7 @@ function showAbout(check) {
     const span = el("span", "app-version", document.querySelector(".app-version")?.textContent || "");
     v.append(span);
     m.append(v);
-    m.append(el("p", null, "Plays .hive files, and compresses MSU-1, MSU-MD, Sega CD and PC Engine CD games into them."));
+    m.append(el("p", null, "Compresses MSU-1, MSU-MD, Sega CD and PC Engine CD games into .hive files, and makes .chd files of disc games. Plays their music; the games themselves play in the Beehive emulator cores."));
     const by = el("p");
     by.append("Made by ", el("b", null, "Sean B. Moore"));
     m.append(by);
@@ -158,6 +197,119 @@ function showAbout(check) {
   if (check) checkForUpdates(false);
 }
 
+// Setting names written with labels ("[[Send to Device]] folder") drawn as such.
+document.querySelectorAll(".set-name b").forEach((b) => { if (/\[\[|\(\(|\{\{/.test(b.textContent)) b.replaceChildren(rich(b.textContent)); });
+
+$("set-theme").addEventListener("change", (e) => { saveSetting("theme", e.target.value); applyTheme(); });
+$("set-open-on").addEventListener("change", (e) => saveSetting("openOn", e.target.value));
+$("set-watch").addEventListener("change", (e) => saveSetting("watchLibrary", e.target.checked));
+$("set-existing").addEventListener("change", (e) => saveSetting("existingFile", e.target.value));
+$("set-notify").addEventListener("change", (e) => saveSetting("notifyDone", e.target.checked));
+$("set-fade").addEventListener("change", (e) => saveSetting("fadeSeconds", Number(e.target.value)));
+$("set-resume").addEventListener("change", (e) => saveSetting("resumeOnStart", e.target.checked));
+$("set-after-game").addEventListener("change", (e) => saveSetting("afterGame", e.target.value));
+$("set-device-existing").addEventListener("change", (e) => saveSetting("deviceExisting", e.target.value));
+// ---------- Find folders ----------
+
+// Looks at the folders on a handheld's card (one the user picks) and proposes the folder
+// each system's games go into, from what the folders hold (survey.rs). Nothing is assumed:
+// a system with no folder found keeps its current setting. "Use these" saves them.
+async function findDeviceFolders(then) {
+  const picked = await chooseFolder("Choose your handheld's card (or its roms folder)", settings.deviceRoot);
+  if (!picked) return;
+  await surveyAndPropose(picked, false, then);
+}
+
+async function surveyAndPropose(path, exact, then) {
+  toast(`Looking at the folders in ${baseName(path) || path}…`, false, 2500);
+  let s;
+  try { s = await invoke("survey_device", { path, exact }); } catch (e) { toast(String(e), true); return; }
+  if (!s) {
+    toast(`No folder in ${baseName(path) || path} holds SNES, Mega Drive, Sega CD or PC Engine CD games, or is named for them.`, true);
+    return;
+  }
+  openModal((m) => {
+    m.classList.add("wide-modal");
+    m.append(el("h2", null, "Folders on the device"));
+    m.append(el("p", "muted small", "Each folder is proposed for what it holds: .hive files, Sega CD or PC Engine CD discs (one is read), SNES or Mega Drive ROMs, or, for a folder holding none of these, its name."));
+    const head = el("p");
+    head.append("Roms folder ", pathChip(s.root, null));
+    if (s.otherRoots.length) {
+      const pick = el("select", "select");
+      pick.setAttribute("aria-label", "Another roms folder");
+      pick.append(new Option("Use another folder found there…", ""));
+      for (const [p, n] of s.otherRoots) pick.append(new Option(`${pathText(p)} (${n} system folder${n === 1 ? "" : "s"})`, p));
+      pick.addEventListener("change", () => { if (pick.value) { closeModal(); surveyAndPropose(pick.value, true, then); } });
+      head.append(" ", pick);
+    }
+    m.append(head);
+    const table = el("div", "folder-table find-table");
+    table.append(el("div", "ft-head", "System"), el("div", "ft-head", "Folder"), el("div", "ft-head", "Why"));
+    const choice = {};
+    for (const f of s.systems) {
+      const now = settings.deviceFolders[f.system];
+      const sel = el("select", "select");
+      sel.setAttribute("aria-label", `Folder for ${SYSTEMS[f.system]} games`);
+      for (const c of f.candidates) sel.append(new Option(c.folder, `c:${c.folder}`));
+      if (!f.candidates.length) sel.append(new Option(`Not found: keep “${now}”`, "keep"));
+      const others = s.folders.filter((x) => !f.candidates.some((c) => c.folder === x));
+      if (others.length) {
+        const g = document.createElement("optgroup");
+        g.label = "Other folders there";
+        for (const x of others) g.append(new Option(x, `c:${x}`));
+        sel.append(g);
+      }
+      if (f.candidates.length) sel.append(new Option(`Keep “${now}”`, "keep"));
+      const why = el("div", "muted small");
+      const explain = () => {
+        const v = sel.value;
+        choice[f.system] = v === "keep" ? null : v.slice(2);
+        const c = f.candidates.find((x) => `c:${x.folder}` === v);
+        const same = choice[f.system] && choice[f.system].toLowerCase() === String(now).toLowerCase();
+        why.textContent = v === "keep" ? (f.candidates.length ? "" : "No folder there holds these games")
+          : `${c ? c.evidence : "chosen by hand"}${same ? " · same as now" : ` · now “${now}”`}`;
+      };
+      sel.addEventListener("change", explain);
+      explain();
+      const sys = el("div", "ft-sys");
+      sys.append(valueChip(f.system));
+      table.append(sys, sel, why);
+    }
+    m.append(table);
+    const row = el("div", "modal-actions");
+    const cancel = el("button", null, "Cancel");
+    cancel.addEventListener("click", closeModal);
+    const use = el("button", "primary", "Use these");
+    use.addEventListener("click", () => {
+      const next = { ...settings.deviceFolders };
+      for (const [sys, v] of Object.entries(choice)) if (v) next[sys] = v;
+      saveSetting("deviceFolders", next);
+      saveSetting("deviceRoot", s.root);
+      closeModal();
+      renderSettings();
+      toast(`Send to Device now uses ${baseName(s.root) || s.root} and these folders`, false, 3500);
+      if (then) then(s.root);
+    });
+    row.append(cancel, use);
+    m.append(row);
+  });
+}
+$("find-device-folders").addEventListener("click", () => findDeviceFolders());
+
+$("show-shortcuts").addEventListener("click", () => openModal((m) => {
+  m.append(el("h2", null, "Keyboard shortcuts"));
+  const t = $("shortcuts").cloneNode(true);
+  t.removeAttribute("id");
+  t.classList.remove("hidden");
+  m.append(t);
+  const row = el("div", "modal-actions");
+  const close = el("button", "primary", "Close");
+  close.addEventListener("click", closeModal);
+  row.append(close);
+  m.append(row);
+}));
+$("set-library-add").addEventListener("click", async () => { await addLibraryFolder(); renderSettings(); });
+
 // The Mac menu bar's own items.
 T.event.listen("menu", ({ payload }) => {
   if (payload === "about") showAbout(false);
@@ -181,13 +333,9 @@ $("set-art").addEventListener("change", (e) => {
   artUrls.clear();
   artFiles.clear();
 });
-$("set-device-pick").addEventListener("click", async () => {
-  const d = await T.dialog.open({ directory: true, title: "The device's roms folder", defaultPath: settings.deviceRoot || undefined });
-  if (d) { saveSetting("deviceRoot", d); renderSettings(); }
-});
-$("set-dest-pick").addEventListener("click", async () => { await pickDest(); renderSettings(); });
 $("set-loop").addEventListener("change", (e) => { saveSetting("loopCount", Number(e.target.value)); replan(); });
 $("set-parallel").addEventListener("change", (e) => saveSetting("parallel", Number(e.target.value)));
+$("set-group-discs").addEventListener("change", (e) => saveSetting("groupDiscs", e.target.checked));
 $("set-trash").addEventListener("change", async (e) => {
   if (!e.target.checked) { saveSetting("trashOriginals", false); return; }
   e.target.checked = false;
@@ -203,5 +351,7 @@ $("check-updates").addEventListener("click", () => checkForUpdates(false));
 $("update-install").addEventListener("click", installUpdate);
 $("update-later").addEventListener("click", () => $("update-banner").classList.add("hidden"));
 $("open-github").addEventListener("click", () => T.opener.openUrl("https://github.com/moroboshi69/beehive"));
+// The About section's links to the emulator cores that play .hive files.
+document.querySelectorAll(".core-link").forEach((b) => b.addEventListener("click", () => T.opener.openUrl(b.dataset.url)));
 viewHooks.settings = renderSettings;
 viewHooks.settingsRefresh = renderSettings;

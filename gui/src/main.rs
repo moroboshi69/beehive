@@ -8,9 +8,12 @@
 mod art;
 mod device;
 mod discs;
+mod survey;
 
 use beehive::discgame::DiscGame;
-use beehive::game::{find_games, open_any_file, Game};
+#[cfg(test)]
+use beehive::game::find_games;
+use beehive::game::{open_any_file, Game};
 use beehive::manifest::{DataCodec, Manifest, System, TocTrackType};
 use beehive::msu::MsuFolder;
 use beehive::pack::{Cancelled, OutputFormat, PackOptions, Preset, Progress};
@@ -58,6 +61,8 @@ struct AppState {
     library: Mutex<Option<HashMap<String, LibraryEntry>>>,
     /// Stop flag of a copy to a device.
     send_cancel: Arc<AtomicBool>,
+    /// Stop flag of the folder searches under way (the Compress page's Stop).
+    search_cancel: Arc<AtomicBool>,
     /// `.hive` files the system asked the app to open (Finder, Explorer, the command line)
     /// that the window hasn't taken yet.
     opened: Mutex<Vec<String>>,
@@ -115,6 +120,20 @@ struct GameInfo {
     track_list: Vec<TrackInfo>,
     /// The game's files, for the queue's details.
     files: Vec<FileInfo>,
+    /// Which disc of a multi-disc game this is, if it's one.
+    set: Option<SetInfo>,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct SetInfo {
+    /// The same for every disc of one game: its playlist, or its folder and name.
+    key: String,
+    title: String,
+    disc: usize,
+    discs: usize,
+    /// The playlist the discs came from, if any.
+    m3u: Option<String>,
 }
 
 #[derive(Serialize, Clone)]
@@ -179,6 +198,16 @@ fn describe(id: usize, g: &Game) -> GameInfo {
         Game::MsuMd(d) | Game::SegaCd(d) | Game::PceCd(d) | Game::ChdOnly(d) => describe_disc(id, d),
     };
     info.formats = g.formats();
+    info.set = g.set().map(|s| SetInfo {
+        key: s
+            .m3u
+            .as_ref()
+            .map_or_else(|| format!("{}/{}", folder_of(g.main_file()), s.title), |m| m.to_string_lossy().into_owned()),
+        title: s.title.clone(),
+        disc: s.disc,
+        discs: s.discs,
+        m3u: s.m3u.as_ref().map(|m| m.to_string_lossy().into_owned()),
+    });
     info
 }
 
@@ -240,6 +269,7 @@ fn describe_disc(id: usize, g: &DiscGame) -> GameInfo {
             )))
             .chain(g.toc.files.iter().filter(|f| **f != g.toc.path).map(|f| file_info(f, "Track file")))
             .collect(),
+        set: None,
     }
 }
 
@@ -283,6 +313,7 @@ fn describe_msu1(id: usize, g: &MsuFolder) -> GameInfo {
             .chain(g.data.iter().map(|d| file_info(d, "MSU-1 data")))
             .chain(g.tracks.iter().map(|(n, p)| file_info(p, format!("Track {n}"))))
             .collect(),
+        set: None,
     }
 }
 
@@ -304,22 +335,158 @@ fn same_game(a: &Game, b: &Game) -> bool {
 /// Adds the games in a folder, or the one game a file belongs to (any of its files: ROM,
 /// `.msu`, a track, a CD image or a file a CUE sheet names), to the queue. Games already
 /// in it are counted, not added again.
+/// The Compress page's + button: one panel that takes game files or a folder. Several files
+/// add each game; a folder, or Open with nothing selected (the folder on show), adds every
+/// game in it. Returns nothing when cancelled.
 #[tauri::command]
-fn add_source(state: State<'_, AppState>, path: String, recursive: bool) -> Result<AddResult, String> {
-    add_to_queue(&mut state.games.lock().unwrap(), Path::new(&path), recursive)
+async fn pick_games(app: tauri::AppHandle, start: Option<String>) -> Result<Vec<String>, String> {
+    #[cfg(target_os = "macos")]
+    {
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.run_on_main_thread(move || {
+            let _ = tx.send(mac_pick_games(start));
+        })
+        .map_err(|e| e.to_string())?;
+        tauri::async_runtime::spawn_blocking(move || rx.recv().unwrap_or_default()).await.map_err(|e| e.to_string())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        // Other systems' pickers can't take files and folders at once: files only.
+        use tauri_plugin_dialog::DialogExt;
+        let mut d = app.dialog().file().set_title("Add games");
+        if let Some(s) = start {
+            d = d.set_directory(s);
+        }
+        let picked = tauri::async_runtime::spawn_blocking(move || d.blocking_pick_files())
+            .await
+            .map_err(|e| e.to_string())?
+            .unwrap_or_default();
+        Ok(picked.into_iter().filter_map(|f| f.into_path().ok()).map(|p| p.to_string_lossy().into_owned()).collect())
+    }
 }
 
-fn add_to_queue(queue: &mut Queue, path: &Path, recursive: bool) -> Result<AddResult, String> {
+#[cfg(target_os = "macos")]
+fn mac_pick_games(start: Option<String>) -> Vec<String> {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSModalResponseOK, NSOpenPanel};
+    use objc2_foundation::{NSString, NSURL};
+    let Some(mtm) = MainThreadMarker::new() else { return Vec::new() };
+    let panel = NSOpenPanel::openPanel(mtm);
+    panel.setCanChooseFiles(true);
+    panel.setCanChooseDirectories(true);
+    panel.setAllowsMultipleSelection(true);
+    panel.setMessage(Some(&NSString::from_str(
+        "Choose one or more games, or open a folder with nothing selected to add every game in it",
+    )));
+    panel.setPrompt(Some(&NSString::from_str("Add")));
+    if let Some(s) = start {
+        panel.setDirectoryURL(Some(&NSURL::fileURLWithPath(&NSString::from_str(&s))));
+    }
+    if panel.runModal() != NSModalResponseOK {
+        return Vec::new();
+    }
+    panel.URLs().iter().filter_map(|u| u.path()).map(|p| p.to_string()).collect()
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct SearchProgress {
+    /// The folder being looked in now.
+    folder: String,
+    /// Folders looked in so far by this search.
+    folders: usize,
+    /// The search's own path, to tell searches apart.
+    root: String,
+}
+
+/// Adds the game(s) at `path`. The search runs off the main thread and without holding the
+/// queue, so other games can be added meanwhile; a big folder reports its progress
+/// ("search-progress", at most ten times a second) and stops when `cancel_search` is called.
+#[tauri::command]
+async fn add_source(
+    app: AppHandle,
+    path: String,
+    recursive: bool,
+    group_discs: Option<bool>,
+) -> Result<AddResult, String> {
+    let cancel = app.state::<AppState>().search_cancel.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let count = std::sync::atomic::AtomicUsize::new(0);
+        let last = Mutex::new(std::time::Instant::now() - std::time::Duration::from_secs(1));
+        let on_dir = |d: &Path| {
+            let n = count.fetch_add(1, Ordering::Relaxed) + 1;
+            let mut l = last.lock().unwrap();
+            if l.elapsed().as_millis() >= 100 {
+                *l = std::time::Instant::now();
+                let _ = app.emit(
+                    "search-progress",
+                    SearchProgress { folder: d.to_string_lossy().into_owned(), folders: n, root: path.clone() },
+                );
+            }
+            !cancel.load(Ordering::Relaxed)
+        };
+        let mut found = search(Path::new(&path), recursive, &on_dir)?;
+        // Settings › "Group discs named (Disc 1), (Disc 2)": off, only an .m3u groups them.
+        if group_discs == Some(false) {
+            for g in found.1.iter_mut().flatten() {
+                if let Some(d) = g.disc_mut() {
+                    if d.set.as_ref().is_some_and(|s| s.m3u.is_none()) {
+                        d.set = None;
+                    }
+                }
+            }
+        }
+        let state = app.state::<AppState>();
+        let mut queue = state.games.lock().unwrap();
+        Ok(insert(&mut queue, found))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Stops the folder searches under way; the next search starts afresh.
+#[tauri::command]
+fn cancel_search(state: State<'_, AppState>) {
+    state.search_cancel.store(true, Ordering::Relaxed);
+}
+
+/// Clears the stop flag before a new batch of searches.
+#[tauri::command]
+fn start_search(state: State<'_, AppState>) {
+    state.search_cancel.store(false, Ordering::Relaxed);
+}
+
+type Found = (PathBuf, Vec<std::result::Result<Game, beehive::msu::GameProblem>>);
+
+/// The games at `path`: one file's game, or every game in a folder.
+fn search(path: &Path, recursive: bool, on_dir: &dyn Fn(&Path) -> bool) -> Result<Found, String> {
     let path = path.to_path_buf();
-    let (root, found) = if path.is_file() {
+    if path.is_file() && beehive::multidisc::is_m3u(&path) {
+        let root = path.parent().unwrap_or(Path::new("/")).to_path_buf();
+        let found = beehive::game::open_playlist(&path).map_err(|e| format!("{e:#}"))?;
+        if found.is_empty() {
+            return Err(format!(
+                "{} lists no disc Beehive can compress",
+                path.file_name().unwrap_or_default().to_string_lossy()
+            ));
+        }
+        return Ok((root, found));
+    }
+    if path.is_file() {
         let root = path.parent().unwrap_or(Path::new("/")).to_path_buf();
         let game = open_any_file(&path).map_err(|e| format!("{e:#}"))?;
-        (root, vec![Ok(game)])
-    } else {
-        let found = find_games(&path, recursive).map_err(|e| format!("{e:#}"))?;
-        (path, found)
-    };
+        return Ok((root, vec![Ok(game)]));
+    }
+    let found = beehive::game::find_games_with(&path, recursive, on_dir).map_err(|e| format!("{e:#}"))?;
+    Ok((path, found))
+}
 
+#[cfg(test)]
+fn add_to_queue(queue: &mut Queue, path: &Path, recursive: bool) -> Result<AddResult, String> {
+    Ok(insert(queue, search(path, recursive, &|_| true)?))
+}
+
+fn insert(queue: &mut Queue, (root, found): Found) -> AddResult {
     let mut games = Vec::new();
     let mut problems = Vec::new();
     let mut duplicates = 0;
@@ -338,7 +505,7 @@ fn add_to_queue(queue: &mut Queue, path: &Path, recursive: bool) -> Result<AddRe
             }),
         }
     }
-    Ok(AddResult { source_dir: root.to_string_lossy().into_owned(), games, problems, duplicates })
+    AddResult { source_dir: root.to_string_lossy().into_owned(), games, problems, duplicates }
 }
 
 /// Takes a game out of the queue, so adding it again works.
@@ -360,10 +527,33 @@ fn clear_queue(state: State<'_, AppState>) {
     state.games.lock().unwrap().games.clear();
 }
 
+/// Writes a multi-disc game's new playlist, `<title>.m3u` in `dest`, listing `discs` (its
+/// compressed discs, in order). The playlist the discs came from is never written over: if
+/// it's that file, the new one is `<title> (2).m3u`. Returns the playlist's path.
+#[tauri::command(async)]
+fn write_playlist(dest: String, title: String, discs: Vec<String>, source: Option<String>) -> Result<String, String> {
+    let dest = Path::new(&dest);
+    let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let source = source.map(|s| canon(Path::new(&s)));
+    let mut n = 1;
+    let path = loop {
+        let name = if n == 1 { format!("{title}.m3u") } else { format!("{title} ({n}).m3u") };
+        let p = dest.join(name);
+        if source.as_ref() != Some(&canon(&p)) {
+            break p;
+        }
+        n += 1;
+    };
+    let discs: Vec<PathBuf> = discs.into_iter().map(PathBuf::from).collect();
+    beehive::multidisc::write_m3u(&path, &discs).map_err(|e| format!("{e:#}"))?;
+    Ok(path.to_string_lossy().into_owned())
+}
+
 /// Where a game's pack goes: `<name>.hive` (or `.chd`, by `format`) in `dest`, or
 /// `<name> (2).hive` and so on if a name in `taken` (packs this run already wrote or will
 /// write) is the same.
-#[tauri::command]
+// Off the main thread: it touches files, and a sleeping drive would freeze the window.
+#[tauri::command(async)]
 fn plan_output(
     state: State<'_, AppState>,
     id: usize,
@@ -374,6 +564,8 @@ fn plan_output(
     let queue = state.games.lock().unwrap();
     let game = queue.games.get(&id).ok_or("that game is no longer in the queue")?;
     let format = format.unwrap_or_default();
+    // (A multi-disc game's discs are given their hidden folder as `dest` by the window,
+    // which keeps which game a disc belongs to across launches.)
     let output = output_name(game.name(), Path::new(&dest), &taken, format.extension());
     Ok(OutputPlan { exists: output.exists(), output: output.to_string_lossy().into_owned() })
 }
@@ -564,8 +756,26 @@ struct CheckResult {
 /// Reads a `.hive` back completely and checks every hash, like `beehive verify`.
 #[tauri::command]
 async fn check_hive(path: String) -> Result<CheckResult, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let p = Path::new(&path);
+    tauri::async_runtime::spawn_blocking(move || check_file(Path::new(&path))).await.map_err(|e| e.to_string())?
+}
+
+fn check_file(p: &Path) -> Result<CheckResult, String> {
+    {
+        // A multi-disc game: every disc, and what they hold added up.
+        if beehive::multidisc::is_m3u(p) {
+            let list = beehive::multidisc::read_m3u(p).map_err(|e| format!("{e:#}"))?;
+            let mut sum = CheckResult { title: String::new(), tracks: 0, codec: String::new(), bytes: 0 };
+            for (i, d) in list.iter().enumerate() {
+                let r = check_file(d).map_err(|e| format!("disc {}: {e}", i + 1))?;
+                if i == 0 {
+                    sum.title = p.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+                    sum.codec = r.codec;
+                }
+                sum.tracks += r.tracks;
+                sum.bytes += r.bytes;
+            }
+            return Ok(sum);
+        }
         if discs::is_chd(p) {
             return discs::check_chd(p);
         }
@@ -579,13 +789,12 @@ async fn check_hive(path: String) -> Result<CheckResult, String> {
             codec: codecs.join(", "),
             bytes: size(p),
         })
-    })
-    .await
-    .map_err(|e| e.to_string())?
+    }
 }
 
 /// Does this file still exist? (Finished packs in the history may have been moved.)
-#[tauri::command]
+// Off the main thread: it touches files, and a sleeping drive would freeze the window.
+#[tauri::command(async)]
 fn file_exists(path: String) -> bool {
     Path::new(&path).is_file()
 }
@@ -658,6 +867,14 @@ fn track_seconds(m: &Manifest) -> f64 {
 }
 
 fn hive_info(path: &Path) -> anyhow::Result<HiveInfo> {
+    // A multi-disc game's .m3u: what's on its first disc.
+    if beehive::multidisc::is_m3u(path) {
+        let first = beehive::multidisc::read_m3u(path)?
+            .into_iter()
+            .next()
+            .ok_or_else(|| anyhow::anyhow!("the .m3u lists no discs"))?;
+        return hive_info(&first);
+    }
     if discs::is_chd(path) {
         return discs::chd_info(path);
     }
@@ -835,6 +1052,9 @@ struct LibraryEntry {
     /// The pictures a `.hive` holds ("boxart", "title_screen", "screenshot").
     #[serde(default)]
     pictures: Vec<String>,
+    /// A multi-disc game (an `.m3u`, which `path` is): its discs, in order.
+    #[serde(default)]
+    discs: Vec<String>,
 }
 
 fn modified_secs(m: &std::fs::Metadata) -> u64 {
@@ -863,7 +1083,63 @@ fn library_entry(p: &Path, meta: &std::fs::Metadata) -> Option<LibraryEntry> {
         codec: m.tracks.first().map(|t| t.codec.extension().to_string()).unwrap_or_default(),
         path: p.to_string_lossy().into_owned(),
         pictures: m.media.files().map(|(k, _)| k.id().to_string()).collect(),
+        discs: Vec::new(),
     })
+}
+
+/// The discs an `.m3u` lists, if it lists two or more and they're all `.hive` or `.chd`
+/// files that are there: a compressed multi-disc game.
+fn playlist_discs(m3u: &Path) -> Option<Vec<PathBuf>> {
+    let list = beehive::multidisc::read_m3u(m3u).ok()?;
+    let packed = |p: &PathBuf| {
+        p.extension().is_some_and(|x| x.eq_ignore_ascii_case("hive") || x.eq_ignore_ascii_case("chd")) && p.is_file()
+    };
+    (list.len() >= 2 && list.iter().all(packed)).then_some(list)
+}
+
+/// A multi-disc game as one Library entry: its first disc's system and pictures, the
+/// playlist's name, and every disc's music and size added up.
+fn playlist_entry(m3u: &Path, discs: &[PathBuf], known: &HashMap<String, LibraryEntry>) -> Option<LibraryEntry> {
+    let entries: Vec<LibraryEntry> = discs
+        .iter()
+        .filter_map(|d| {
+            let meta = std::fs::metadata(d).ok()?;
+            match known.get(d.to_string_lossy().as_ref()) {
+                Some(e) if e.bytes == meta.len() && e.modified == modified_secs(&meta) => Some(e.clone()),
+                _ => library_entry(d, &meta),
+            }
+        })
+        .collect();
+    let first = entries.first()?.clone();
+    let meta = std::fs::metadata(m3u).ok()?;
+    Some(LibraryEntry {
+        path: m3u.to_string_lossy().into_owned(),
+        title: m3u.file_stem().unwrap_or_default().to_string_lossy().into_owned(),
+        tracks: entries.iter().map(|e| e.tracks).sum(),
+        seconds: entries.iter().map(|e| e.seconds).sum(),
+        bytes: entries.iter().map(|e| e.bytes).sum(),
+        modified: modified_secs(&meta),
+        original_bytes: entries.iter().map(|e| e.original_bytes).sum(),
+        discs: discs.iter().map(|d| d.to_string_lossy().into_owned()).collect(),
+        ..first
+    })
+}
+
+/// Settings › Folders › Find folders: the roms folder on a card and the folder each
+/// `.hive` system's games are in, from what the folders hold (see survey.rs). `exact`:
+/// `path` is the roms folder itself. None when no folder there looks like a system's.
+#[tauri::command]
+async fn survey_device(path: String, exact: bool) -> Result<Option<survey::Survey>, String> {
+    tauri::async_runtime::spawn_blocking(move || survey::survey(Path::new(&path), exact))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// The discs a multi-disc game's `.m3u` lists (for the player, which opens each).
+#[tauri::command(async)]
+fn read_playlist(path: String) -> Result<Vec<String>, String> {
+    let list = beehive::multidisc::read_m3u(Path::new(&path)).map_err(|e| format!("{e:#}"))?;
+    Ok(list.into_iter().map(|p| p.to_string_lossy().into_owned()).collect())
 }
 
 /// Every `.hive` in these folders and their subfolders (hidden folders left out), with
@@ -882,7 +1158,9 @@ fn scan(folders: &[String], known: &HashMap<String, LibraryEntry>) -> Vec<Librar
                 if depth < 8 {
                     walk(&p, out, depth + 1);
                 }
-            } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("hive") || x.eq_ignore_ascii_case("chd")) {
+            } else if p.extension().is_some_and(|x| {
+                x.eq_ignore_ascii_case("hive") || x.eq_ignore_ascii_case("chd") || x.eq_ignore_ascii_case("m3u")
+            }) {
                 out.push(p);
             }
         }
@@ -893,8 +1171,22 @@ fn scan(folders: &[String], known: &HashMap<String, LibraryEntry>) -> Vec<Librar
     }
     files.sort();
     files.dedup();
-    files
+    // A multi-disc game's .m3u stands for its discs (which are usually in a hidden folder
+    // the walk leaves out anyway).
+    let mut out = Vec::new();
+    let mut in_sets: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
+    for m3u in files.iter().filter(|p| beehive::multidisc::is_m3u(p)) {
+        if let Some(discs) = playlist_discs(m3u) {
+            if let Some(e) = playlist_entry(m3u, &discs, known) {
+                in_sets.extend(discs.iter().map(|d| std::fs::canonicalize(d).unwrap_or_else(|_| d.clone())));
+                out.push(e);
+            }
+        }
+    }
+    let singles: Vec<LibraryEntry> = files
         .into_iter()
+        .filter(|p| !beehive::multidisc::is_m3u(p))
+        .filter(|p| !in_sets.contains(&std::fs::canonicalize(p).unwrap_or_else(|_| p.clone())))
         .filter_map(|p| {
             let meta = std::fs::metadata(&p).ok()?;
             let key = p.to_string_lossy();
@@ -903,7 +1195,9 @@ fn scan(folders: &[String], known: &HashMap<String, LibraryEntry>) -> Vec<Librar
                 _ => library_entry(&p, &meta),
             }
         })
-        .collect()
+        .collect();
+    out.extend(singles);
+    out
 }
 
 fn cache_dir(app: &AppHandle) -> Result<PathBuf, String> {
@@ -933,14 +1227,42 @@ async fn scan_library(app: AppHandle, folders: Vec<String>) -> Result<Vec<Librar
 
 /// Moves `.hive` and `.chd` files to the Trash (the duplicate finder). Nothing else is
 /// touched.
-#[tauri::command]
+// Off the main thread: it touches files, and a sleeping drive would freeze the window.
+#[tauri::command(async)]
 fn trash_hives(paths: Vec<String>) -> Result<(), String> {
-    let files: Vec<PathBuf> = paths.iter().map(PathBuf::from).collect();
-    let not_hive = |p: &&PathBuf| !discs::is_game_file(p) || !p.is_file();
-    if let Some(p) = files.iter().find(not_hive) {
-        return Err(format!("{} isn't a .hive or .chd file", p.display()));
+    let mut files: Vec<PathBuf> = Vec::new();
+    let mut folders: Vec<PathBuf> = Vec::new();
+    for p in paths.iter().map(PathBuf::from) {
+        // A multi-disc game's .m3u goes with the discs it lists that are there (a source
+        // .m3u's discs may be in the Trash already), and their hidden folder once empty.
+        if beehive::multidisc::is_m3u(&p) && p.is_file() {
+            for d in beehive::multidisc::read_m3u(&p).map_err(|e| format!("{e:#}"))? {
+                if discs::is_game_file(&d) && d.is_file() {
+                    folders.extend(d.parent().map(Path::to_path_buf));
+                    files.push(d);
+                }
+            }
+            files.push(p);
+            continue;
+        }
+        files.push(p);
     }
-    trash::delete_all(&files).map_err(|e| format!("couldn't move them to the Trash: {e}"))
+    let is_m3u = |p: &PathBuf| beehive::multidisc::is_m3u(p);
+    let not_hive = |p: &&PathBuf| !(discs::is_game_file(p) || is_m3u(p)) || !p.is_file();
+    if let Some(p) = files.iter().find(not_hive) {
+        return Err(format!("{} isn't a .hive, .chd or .m3u file", p.display()));
+    }
+    trash::delete_all(&files).map_err(|e| format!("couldn't move them to the Trash: {e}"))?;
+    for f in folders {
+        // Only if nothing (but Finder's .DS_Store) is left in it.
+        let left: Vec<_> =
+            std::fs::read_dir(&f).map(|r| r.flatten().map(|e| e.file_name()).collect()).unwrap_or_default();
+        if left.iter().all(|n| n == ".DS_Store") {
+            let _ = std::fs::remove_file(f.join(".DS_Store"));
+            let _ = std::fs::remove_dir(&f);
+        }
+    }
+    Ok(())
 }
 
 // ---------- box art ----------
@@ -1059,6 +1381,8 @@ struct SendItem {
     title: String,
     system: String,
     art: Option<String>,
+    #[serde(default)]
+    overwrite: bool,
 }
 
 #[derive(Serialize, Clone)]
@@ -1083,6 +1407,24 @@ struct SendSummary {
 
 /// Copies games into `<root>/<folder of their system>` (folders: system id → folder
 /// name), with art and gamelist entries for those that have art. Sends "send-progress".
+/// For Send to Device: which of these games already have a file of the same name in their
+/// system's folder on the device, so the app can ask before replacing them.
+#[tauri::command]
+async fn on_device(items: Vec<SendItem>, root: String, folders: HashMap<String, String>) -> Result<Vec<bool>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        items
+            .iter()
+            .map(|it| {
+                let wanted = folders.get(&it.system).cloned().unwrap_or_else(|| it.system.clone());
+                let folder = device::system_dir(Path::new(&root), &wanted, &it.system);
+                Path::new(&it.path).file_name().is_some_and(|n| folder.join(n).exists())
+            })
+            .collect()
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 async fn send_to_device(
     app: AppHandle,
@@ -1119,6 +1461,7 @@ async fn send_to_device(
                 title: it.title.clone(),
                 folder,
                 art: it.art.as_ref().map(PathBuf::from),
+                overwrite: it.overwrite,
             };
             match device::send(&item, &cancel) {
                 Ok(device::Sent::Copied(n)) => {
@@ -1143,7 +1486,8 @@ fn cancel_send(state: State<'_, AppState>) {
 }
 
 /// Which of these files still exist (playlists remember packs that may have moved).
-#[tauri::command]
+// Off the main thread: it touches files, and a sleeping drive would freeze the window.
+#[tauri::command(async)]
 fn files_exist(paths: Vec<String>) -> Vec<bool> {
     paths.iter().map(|p| Path::new(p).is_file()).collect()
 }
@@ -1223,10 +1567,20 @@ fn main() {
             app.state::<AppState>().opened.lock().unwrap().extend(files);
             #[cfg(target_os = "macos")]
             mac_menu(app)?;
+            // The window's title names the exact build ("Beehive 0.2.1").
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = w.set_title(&format!("Beehive {}", app.package_info().version));
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            pick_games,
             add_source,
+            cancel_search,
+            start_search,
+            write_playlist,
+            read_playlist,
+            survey_device,
             remove_game,
             clear_queue,
             plan_output,
@@ -1256,6 +1610,7 @@ fn main() {
             discs::set_embed_media,
             export_playlist,
             send_to_device,
+            on_device,
             cancel_send,
             take_opened
         ])
@@ -1372,6 +1727,93 @@ mod tests {
                 assert!((redone - est.as_f64().unwrap()).abs() <= 2.0, "{step}: {redone} vs {est}");
             }
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Discs named "(Disc 1)", "(Disc 2)" are one game's discs; so are the discs an .m3u
+    /// lists, even in a hidden folder the search doesn't look in. Each goes into the game's
+    /// hidden folder in the output folder, and the new playlist lists them from beside it.
+    #[test]
+    fn multi_disc_games_are_grouped_and_go_into_a_hidden_folder() {
+        let dir = temp("multidisc");
+        std::fs::copy(fixture("test-segacd.chd"), dir.join("Snatcher (USA) (Disc 1).chd")).unwrap();
+        std::fs::copy(fixture("test-segacd.chd"), dir.join("Snatcher (USA) (Disc 2).chd")).unwrap();
+        std::fs::create_dir_all(dir.join("Lunar/.Lunar")).unwrap();
+        std::fs::copy(fixture("test-segacd.chd"), dir.join("Lunar/.Lunar/A.chd")).unwrap();
+        std::fs::copy(fixture("test-segacd.chd"), dir.join("Lunar/.Lunar/B.chd")).unwrap();
+        std::fs::write(dir.join("Lunar/Lunar.m3u"), ".Lunar/A.chd\n.Lunar/B.chd\n").unwrap();
+
+        let mut queue = Queue::default();
+        let added = add_to_queue(&mut queue, &dir, true).unwrap();
+        let sets: Vec<(String, usize, usize)> = added
+            .games
+            .iter()
+            .map(|g| g.set.as_ref().map(|s| (s.title.clone(), s.disc, s.discs)).expect("every disc is in a set"))
+            .collect();
+        assert_eq!(sets.len(), 4, "{sets:?}");
+        assert!(sets.contains(&("Snatcher (USA)".into(), 2, 2)));
+        assert!(sets.contains(&("Lunar".into(), 1, 2)));
+        assert!(sets.contains(&("Lunar".into(), 2, 2)));
+
+        // The .m3u on its own adds its two discs, once.
+        let mut q2 = Queue::default();
+        let from_m3u = add_to_queue(&mut q2, &dir.join("Lunar/Lunar.m3u"), false).unwrap();
+        assert_eq!(from_m3u.games.len(), 2);
+        assert_eq!(add_to_queue(&mut q2, &dir.join("Lunar/Lunar.m3u"), false).unwrap().duplicates, 2);
+
+        // Disc 2 of Snatcher goes into Out/.Snatcher (USA)/.
+        let out = dir.join("Out");
+        let disc2 = queue
+            .games
+            .iter()
+            .find(|(_, g)| g.set().is_some_and(|s| s.title.starts_with("Snatcher") && s.disc == 2))
+            .unwrap();
+        let set = disc2.1.set().unwrap();
+        let planned = output_name(disc2.1.name(), &set.folder(&out), &[], "hive");
+        assert_eq!(planned, out.join(".Snatcher (USA)/Snatcher (USA) (Disc 2).hive"));
+
+        // The new playlist never takes the place of the one the discs came from.
+        let written = write_playlist(
+            dir.join("Lunar").to_string_lossy().into_owned(),
+            "Lunar".into(),
+            vec![dir.join("Lunar/.Lunar/A.hive").to_string_lossy().into_owned()],
+            Some(dir.join("Lunar/Lunar.m3u").to_string_lossy().into_owned()),
+        )
+        .unwrap();
+        assert!(written.ends_with("Lunar (2).m3u"), "{written}");
+        assert_eq!(std::fs::read_to_string(&written).unwrap(), ".Lunar/A.hive\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A compressed multi-disc game is one Library entry (its .m3u), and Send to Device
+    /// copies its discs into the same hidden folder on the device, then the .m3u.
+    #[test]
+    fn a_multi_disc_game_is_one_library_entry_and_is_sent_whole() {
+        let dir = temp("m3u-lib");
+        std::fs::create_dir_all(dir.join("Lib/.Game")).unwrap();
+        std::fs::copy(fixture("test-segacd.chd"), dir.join("Lib/.Game/Game (Disc 1).chd")).unwrap();
+        std::fs::copy(fixture("test-segacd.chd"), dir.join("Lib/.Game/Game (Disc 2).chd")).unwrap();
+        std::fs::write(dir.join("Lib/Game.m3u"), ".Game/Game (Disc 1).chd\n.Game/Game (Disc 2).chd\n").unwrap();
+        std::fs::copy(fixture("test-segacd.chd"), dir.join("Lib/Other.chd")).unwrap();
+
+        let entries = scan(&[dir.join("Lib").to_string_lossy().into_owned()], &HashMap::new());
+        assert_eq!(entries.len(), 2, "{:?}", entries.iter().map(|e| &e.path).collect::<Vec<_>>());
+        let game = entries.iter().find(|e| e.path.ends_with("Game.m3u")).unwrap();
+        assert_eq!(game.title, "Game");
+        assert_eq!(game.discs.len(), 2);
+        let one = entries.iter().find(|e| e.path.ends_with("Other.chd")).unwrap();
+        assert_eq!(game.bytes, one.bytes * 2);
+
+        let item = device::Item {
+            path: dir.join("Lib/Game.m3u"),
+            title: "Game".into(),
+            folder: dir.join("Device/segacd"),
+            art: None,
+            overwrite: false,
+        };
+        assert!(matches!(device::send(&item, &AtomicBool::new(false)).unwrap(), device::Sent::Copied(_)));
+        assert!(dir.join("Device/segacd/Game.m3u").is_file());
+        assert!(dir.join("Device/segacd/.Game/Game (Disc 2).chd").is_file());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

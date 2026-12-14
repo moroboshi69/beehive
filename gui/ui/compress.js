@@ -5,14 +5,16 @@
 
 // The quality steps, smallest first: the slider's positions.
 const STEPS = [
-  { id: "smallest", name: "Smallest", desc: "Ogg Vorbis q−1 · about 20 MB per hour of music · muffled, for the most space saved" },
-  { id: "tiny", name: "Tiny", desc: "Ogg Vorbis q1 · about 34 MB per hour · fine on a handheld's speaker" },
-  { id: "small", name: "Small", desc: "Ogg Vorbis q2 · about 41 MB per hour" },
-  { id: "handheld", name: "Handheld", desc: "Ogg Vorbis q4 · about 55 MB per hour · good on headphones" },
-  { id: "balanced", name: "Balanced", desc: "Ogg Vorbis q6 · about 80 MB per hour · higher quality" },
-  { id: "high", name: "High", desc: "Ogg Vorbis q8 · about 107 MB per hour · near the original" },
-  { id: "archival", name: "Lossless", desc: "FLAC · 300–380 MB per hour · exactly the original (SNES MSU-1 only)" },
+  { id: "smallest", name: "Smallest", desc: "About 20 MB per hour of music. Muffled; saves the most space." },
+  { id: "tiny", name: "Tiny", desc: "About 34 MB per hour. Fine on a handheld's speaker." },
+  { id: "small", name: "Small", desc: "About 41 MB per hour. A little clearer." },
+  { id: "handheld", name: "Handheld", desc: "About 55 MB per hour. Good on headphones. The default." },
+  { id: "balanced", name: "Balanced", desc: "About 80 MB per hour. Higher quality." },
+  { id: "high", name: "High", desc: "About 107 MB per hour. Close to the original." },
+  { id: "archival", name: "Lossless", desc: "300–380 MB per hour. Exactly the original. ((SNES)) MSU-1 games only; other games use ((High)) instead." },
 ];
+// The Audio quality ⓘ: every step, smallest to lossless, in the slider's own words.
+$("quality-info").dataset.long = [...STEPS.map((x) => `**${x.name}** ${x.desc}`), "--", "Each game in the queue can also have its own quality."].join("|");
 const stepName = (id) => (STEPS.find((s) => s.id === id) || STEPS[3]).name;
 
 const state = {
@@ -55,14 +57,28 @@ function estimate(info, preset) {
 const estimateOf = (item) => (isChd(item) ? item.info.chdEstimate : estimate(item.info, presetOf(item)));
 const fixedOf = (info) => Math.round(info.storedBytes + (info.dataBytes || 0) * info.dataRatio);
 
-// Where a game's .hive goes: its system's own folder, or the default.
-function destFor(item) { return settings.systemDest[item.info.system] || settings.dest; }
+// Where a game's file goes: the folder chosen on this page (an override, until the app
+// quits or "Use defaults"), else its system's own folder from Settings, else the default.
+// The bee animation in the footer (bee-scene.js), shown while games are compressing.
+const bee = new BeeScene($("bee-scene"));
+
+function destFor(item) { return state.destOverride || defaultDestFor(item.info.system); }
+// A multi-disc game's discs go into a hidden folder named after it, beside its new .m3u
+// ("Snatcher.m3u" and ".Snatcher/"), the way handhelds list such games once.
+function discFolder(item) {
+  const d = destFor(item), set = item.info.set;
+  if (!d || !set) return d;
+  const sep = d.includes("\\") && !d.includes("/") ? "\\" : "/";
+  return `${d.replace(/[\\/]+$/, "")}${sep}.${set.title}`;
+}
+const setLabel = (set) => `Disc ${set.disc} of ${set.discs}`;
+function defaultDestFor(system) { return settings.systemDest[system] || settings.dest; }
 
 // ---------- adding games ----------
 
 async function addPath(path) {
   try {
-    const r = await invoke("add_source", { path, recursive: state.recursive });
+    const r = await invoke("add_source", { path, recursive: state.recursive, groupDiscs: settings.groupDiscs });
     for (const info of r.games) {
       state.queue.push({ id: info.id, info, preset: null, format: null, selected: true, open: false, status: "waiting", frac: 0 });
     }
@@ -78,70 +94,113 @@ async function addPath(path) {
     toast(parts.join(" · "), !r.games.length && !r.duplicates, 4000);
     return r.games.length;
   } catch (e) {
-    toast(String(e), true, 8000);
+    if (/stopped/.test(String(e))) toast(`Stopped looking in ${baseName(path) || path}`, false, 4000);
+    else toast(String(e), true, 8000);
     return 0;
   }
 }
 
+// Adding: a big folder can take a while to look through, so its progress shows in the
+// footer with a Stop button; other games can still be added meanwhile.
 async function addPaths(paths) {
-  $("footer-text").textContent = "Looking for games…";
-  for (const p of paths) await addPath(p);
-  renderCompress();
+  if (!state.searches) invoke("start_search").catch(() => {});
+  state.searches = (state.searches || 0) + 1;
+  state.searchAt = state.searchAt || { folders: 0, folder: paths[0] };
+  renderSearch();
+  try {
+    for (const p of paths) await addPath(p);
+  } finally {
+    state.searches -= 1;
+    if (!state.searches) state.searchAt = null;
+    renderCompress();
+  }
 }
 
-// The + button: a file picker can't also pick folders, so it asks which.
-function addGamesMenu(anchor) {
-  showMenu(anchor, [
-    { label: "Choose game files…", action: pickFiles },
-    { label: "Choose a folder…", action: pickFolder },
-  ]);
+function renderSearch() {
+  if (!state.searches || state.running) return;
+  const text = $("footer-text");
+  text.replaceChildren();
+  const at = state.searchAt || {};
+  text.append(`Looking for games… ${at.folders ? `${plural(at.folders, "folder")} checked · ` : ""}`);
+  const where = el("span", "muted", baseName(at.folder || "") || "");
+  where.title = at.folder || "";
+  const stop = el("button", "link", "Stop");
+  stop.addEventListener("click", () => invoke("cancel_search"));
+  text.append(where, " · ", stop);
+}
+T.event.listen("search-progress", ({ payload }) => {
+  if (!state.searches) return;
+  state.searchAt = payload;
+  renderSearch();
+});
+
+// The + button: one picker for files or a folder. One file adds that game, several add
+// each of theirs, and a folder (or Open with nothing selected) adds every game in it.
+async function addGamesMenu() {
+  const paths = await invoke("pick_games", { start: settings.lastAddDir || null });
+  if (!paths.length) return;
+  const first = paths[0];
+  saveSetting("lastAddDir", paths.length === 1 && !/\.[A-Za-z0-9]{2,4}$/.test(first) ? first : first.replace(/\/[^/]*$/, ""));
+  addPaths(paths);
 }
 
-async function pickFolder() {
-  const paths = await T.dialog.open({ directory: true, multiple: true, title: "Add every game in a folder", defaultPath: settings.lastAddDir || undefined });
-  if (paths) addPaths([].concat(paths));
-}
-
-async function pickFiles() {
-  const paths = await T.dialog.open({
-    title: "Add games: choose any file of each game",
-    multiple: true,
-    filters: [
-      { name: "Game files", extensions: ["msu", "sfc", "smc", "pcm", "md", "gen", "chd", "cue", "iso", "gdi", "bin", "raw", "wav"] },
-      { name: "All files", extensions: ["*"] },
-    ],
-  });
-  if (paths) addPaths([].concat(paths));
-}
-
+// "Save to": Defaults unless a folder is chosen here, which then overrides every system's
+// default folder until the app quits or "Use defaults" is pressed.
 async function pickDest() {
-  const path = await T.dialog.open({ directory: true, title: "Save compressed games to", defaultPath: settings.dest || undefined });
+  const path = await T.dialog.open({ directory: true, title: "Save compressed games to", defaultPath: state.destOverride || settings.dest || undefined });
   if (!path) return;
-  saveSetting("dest", path);
-  saveSetting("destChosen", true);
-  // Systems with a folder of their own (Settings) would still go there: a folder picked
-  // here is meant for every game, so ask before keeping those.
-  const own = [...SYSTEM_ORDER, ...CHD_SYSTEMS].filter((k) => settings.systemDest[k]);
-  if (own.length && await askOneFolder(path, own)) saveSetting("systemDest", {});
+  state.destOverride = path;
   renderCompress();
-  if (viewHooks.settingsRefresh) viewHooks.settingsRefresh();
 }
 
-// Resolves true to save every game to `path`, false to keep the systems' own folders.
-function askOneFolder(path, own) {
+function useDefaultDests() {
+  state.destOverride = null;
+  renderCompress();
+}
+
+// Asks before a run, naming where its files will go: each system's folder, or the override.
+function confirmRun() {
   return new Promise((resolve) => {
+    const games = toDo();
     openModal((m) => {
-      m.append(el("h2", null, "Save every game here?"));
-      m.append(el("p", null, `Some systems have a folder of their own in Settings, so their games wouldn't go to ${baseName(path) || path}:`));
-      const ul = el("ul", "small-list");
-      for (const k of own) ul.append(el("li", null, `${SYSTEMS[k]} → ${settings.systemDest[k]}`));
-      m.append(ul);
+      m.append(el("h2", null, `Compress ${plural(games.length, "game")}?`));
+      if (state.destOverride) {
+        m.append(el("p", null, "The compressed files will be saved in:"));
+        const where = el("p");
+        where.append(pathChip(state.destOverride, async () => {
+          const d = await chooseFolder("Save compressed games to", state.destOverride);
+          if (d) { state.destOverride = d; closeModal(); renderCompress(); confirmRun().then(resolve); }
+        }));
+        m.append(where);
+      } else {
+        m.append(el("p", null, "The compressed files will be saved in each system's default folder:"));
+        const counts = new Map();
+        for (const g of games) counts.set(g.info.system, (counts.get(g.info.system) || 0) + 1);
+        const ul = el("ul", "small-list");
+        for (const [k, n] of counts) {
+          const li = el("li");
+          const to = defaultDestFor(k);
+          // A click on the folder gives this system a folder of its own (as in Settings).
+          li.append(valueChip(k), ` ${plural(n, "game")} → `, pathChip(to, async () => {
+            const d = await chooseFolder(`Save ${SYSTEMS[k] || k} games to`, to);
+            if (d) { saveSetting("systemDest", { ...settings.systemDest, [k]: d }); closeModal(); renderCompress(); confirmRun().then(resolve); }
+          }));
+          ul.append(li);
+        }
+        m.append(ul);
+      }
       const row = el("div", "modal-actions");
-      const keep = el("button", null, "Keep their own folders");
-      const all = el("button", "primary", "Save every game here");
-      keep.addEventListener("click", () => { closeModal(); resolve(false); });
-      all.addEventListener("click", () => { closeModal(); resolve(true); });
-      row.append(keep, all);
+      const cancel = el("button", null, "Cancel");
+      cancel.addEventListener("click", () => { closeModal(); resolve(false); });
+      row.append(cancel);
+      if (state.destOverride) {
+        const defs = el("button", null, "Use the default folders instead");
+        defs.addEventListener("click", () => { closeModal(); useDefaultDests(); confirmRun().then(resolve); });
+        row.append(defs);
+      }
+      const go = el("button", "primary", "Compress");
+      go.addEventListener("click", () => { closeModal(); resolve(true); });
+      row.append(go);
       m.append(row);
     }, false);
   });
@@ -253,6 +312,8 @@ async function recheck(item, again = false) {
     const info = r.games[0];
     if (!info) throw new Error(r.duplicates ? "it's in the queue already" : "no game there");
     if (!state.queue.includes(item)) { invoke("remove_game", { id: info.id }); return; }
+    // A disc found again on its own still belongs to its game.
+    if (item.info.set && !info.set) info.set = item.info.set;
     if (item.info.measured && info.sourceBytes === item.info.sourceBytes) {
       Object.assign(info, { audioRates: item.info.audioRates, dataRatio: item.info.dataRatio, measured: true });
     }
@@ -341,14 +402,24 @@ function renderQueue() {
   // compressed games, newest first.
   const rank = (i) => (i.status === "waiting" || i.status === "packing" ? 0 : 1);
   const ordered = [...state.queue].sort((a, b) => rank(a) - rank(b));
-  for (const item of ordered) list.append(itemRow(item));
+  // A multi-disc game: a heading, then its discs together under it.
+  const shown = new Set();
+  for (const item of ordered) {
+    if (shown.has(item)) continue;
+    const set = item.info.set;
+    if (!set) { list.append(itemRow(item)); continue; }
+    const discs = ordered.filter((i) => i.info.set && i.info.set.key === set.key && !shown.has(i))
+      .sort((a, b) => a.info.set.disc - b.info.set.disc);
+    list.append(setHead(set, discs));
+    for (const d of discs) { shown.add(d); list.append(itemRow(d)); }
+  }
   for (const h of [...state.history].reverse()) list.append(historyRow(h));
 
   const w = waiting(), packing = state.queue.filter((i) => i.status === "packing").length;
   const unticked = w.filter((i) => !i.selected).length;
   const parts = [];
   if (packing) parts.push(`${packing} compressing`);
-  if (w.length) parts.push(`${w.length} waiting${unticked ? ` (${unticked} unticked)` : ""}`);
+  if (w.length) parts.push(`${w.length} waiting${unticked ? ` (${unticked} not selected)` : ""}`);
   if (state.history.length) parts.push(`${state.history.length} done`);
   const failed = state.queue.filter((i) => i.status === "failed").length;
   if (failed) parts.push(`${failed} failed`);
@@ -361,13 +432,49 @@ function renderQueue() {
   all.indeterminate = w.some((i) => i.selected) && !all.checked;
 }
 
+// The heading over a multi-disc game's discs: select or remove them all at once.
+function setHead(set, discs) {
+  const li = el("li", "game set-head");
+  const waitingDiscs = discs.filter((d) => d.status === "waiting" && d.id !== null);
+  const tick = el("input");
+  tick.type = "checkbox";
+  tick.checked = waitingDiscs.length > 0 && waitingDiscs.every((d) => d.selected);
+  tick.indeterminate = !tick.checked && waitingDiscs.some((d) => d.selected);
+  tick.disabled = !waitingDiscs.length;
+  tick.title = "Compress every disc of this game in the next run";
+  tick.setAttribute("aria-label", `Compress ${set.title}`);
+  tick.addEventListener("change", () => { for (const d of waitingDiscs) d.selected = tick.checked; renderCompress(); });
+  const tc = el("label", "tick-cell");
+  tc.append(tick);
+  li.append(tc, el("span"));
+  const info = el("div");
+  info.append(el("div", "game-name", set.title));
+  const note = el("div", "game-sub");
+  const missing = set.discs - discs.length;
+  note.append(rich(`${set.discs} discs · makes ((${set.title}.m3u)), its discs in a hidden folder ((.${set.title}))${missing > 0 ? ` · ${plural(missing, "disc")} done or not in the queue` : ""}`));
+  info.append(note);
+  li.append(info, el("span"), el("span"));
+  const actions = el("div", "actions");
+  if (!state.running && !discs.some((d) => d.status === "packing")) {
+    actions.append(iconButton("Remove the whole game from the queue", "×", () => {
+      const before = snapshot([]);
+      before.removed = takeOut(discs);
+      renderCompress();
+      offerUndo(`Removed ${set.title}`, before);
+    }));
+  }
+  li.append(actions);
+  li.title = set.m3u || "";
+  return li;
+}
+
 function historyRow(h) {
   const li = el("li", "game done");
   li.append(el("span", "tick-cell", "✓"));
   li.append(el("span"));
   const info = el("div");
   info.append(el("div", "game-name", h.name));
-  info.append(sub([SYSTEMS[h.system] || "", plural(h.tracks, "track"), `compressed ${when(h.at)}`]));
+  info.append(sub([h.set ? `${h.set.title}, ${setLabel(h.set)}` : "", SYSTEMS[h.system] || "", plural(h.tracks, "track"), `compressed ${when(h.at)}`]));
   const size = el("div", "game-size");
   size.append(`${bytes(h.originalBytes)} → `, el("b", null, bytes(h.packedBytes)), " · ", el("span", "saving", saving(h.originalBytes, h.packedBytes)));
   info.append(size);
@@ -379,7 +486,9 @@ function historyRow(h) {
   li.append(st);
 
   const actions = el("div", "actions");
+  // A disc of a multi-disc game: the Library lists its .m3u.
   if (h.format !== "chd") actions.append(iconButton("Play in Beehive", PLAY_ICON, () => openHiveInPlayer(h.output)));
+  actions.append(iconButton("Show in Library", LIBRARY_ICON, () => showInLibrary(h.playlist || h.output)));
   actions.append(iconButton("Show in Finder", FOLDER_ICON, () => reveal(h.output)));
   actions.append(iconButton(`Remove from the list (the ${h.format === "chd" ? ".chd" : ".hive"} stays)`, "×", () => removeHistory(h)));
   li.append(actions);
@@ -389,7 +498,7 @@ function historyRow(h) {
 
 function itemRow(item) {
   const g = item.info;
-  const li = el("li", `game ${item.status}${item.selected ? "" : " unticked"}${item.checking ? " checking" : ""}`);
+  const li = el("li", `game ${item.status}${item.selected ? "" : " unticked"}${item.checking ? " checking" : ""}${item.info.set ? " in-set" : ""}`);
 
   const tick = el("input");
   tick.type = "checkbox";
@@ -413,7 +522,7 @@ function itemRow(item) {
   const info = el("div");
   info.append(el("div", "game-name", g.name));
   const music = `${duration(g.audioSeconds)} of music`;
-  info.append(sub([SYSTEMS[g.system], plural(g.tracks, "track"), music, g.dataBytes ? `data ${bytes(g.dataBytes)}` : ""]));
+  info.append(sub([g.set ? setLabel(g.set) : "", SYSTEMS[g.system], plural(g.tracks, "track"), music, g.dataBytes ? `data ${bytes(g.dataBytes)}` : ""]));
   if (g.warnings.length) {
     const w = el("div", "game-warn", `⚠ ${g.warnings[0]}${g.warnings.length > 1 ? ` (+${g.warnings.length - 1} more)` : ""}`);
     w.title = g.warnings.join("\n");
@@ -677,26 +786,25 @@ function renderQuality() {
   $("quality").value = String(i);
   $("quality-name").textContent = STEPS[i].name;
   const descs = $("quality-descs");
-  if (!descs.children.length) for (const s of STEPS) descs.append(el("span", "muted", s.desc));
+  if (!descs.children.length) for (const s of STEPS) { const d = el("span", "muted"); d.append(rich(s.desc)); descs.append(d); }
   [...descs.children].forEach((d, n) => d.classList.toggle("on", n === i));
   document.querySelectorAll(".quality-ticks i").forEach((t, n) => t.classList.toggle("on", n === i));
   const w = toDo();
   const est = w.reduce((s, item) => s + estimateOf(item), 0);
   $("quality-estimate").textContent = w.length ? `${plural(w.length, "game")} → about ${bytes(est)}` : "";
-  // The folder's name, its full path on hover.
-  $("dest-path").textContent = settings.dest ? (baseName(settings.dest) || settings.dest) : "Choose a folder";
-  $("pick-dest").title = settings.dest ? `${pathText(settings.dest)} — click to choose another folder` : "Choose where compressed games are saved";
-  $("pick-dest").classList.toggle("unset", !settings.dest);
-  // Say plainly when queued games go somewhere else (a system's own folder from Settings).
-  const elsewhere = [...new Set(toDo().map((i) => i.info.system).filter((k) => settings.systemDest[k]))];
-  const note = $("dest-note");
-  note.replaceChildren();
-  if (elsewhere.length) {
-    note.append(`${elsewhere.map((k) => `${SYSTEMS[k]} → ${baseName(settings.systemDest[k])}`).join(", ")} (own folder${elsewhere.length > 1 ? "s" : ""}) · `);
-    const one = el("button", "link", "use this folder for all");
-    one.addEventListener("click", () => { saveSetting("systemDest", {}); renderCompress(); if (viewHooks.settingsRefresh) viewHooks.settingsRefresh(); });
-    note.append(one);
-  }
+  // "Defaults", or the folder chosen here (its full path on hover).
+  const o = state.destOverride;
+  $("dest-path").textContent = o ? (baseName(o) || o) : "Defaults";
+  $("pick-dest").title = o ? `${pathText(o)}: every game goes here.\nClick to choose another folder; right-click for more`
+    : "Each system's default folder from Settings.\nClick to choose one folder for every game; right-click for more";
+  $("pick-dest").classList.remove("unset");
+  $("dest-defaults").classList.toggle("hidden", !o);
+  $("dest-note").replaceChildren();
+  // The Make switch only matters for games that can be either kind.
+  const either = waiting().filter((i) => (i.info.formats || []).length > 1).length;
+  $("make-count").textContent = waiting().length ? `applies to ${either} of ${plural(waiting().length, "game")}` : "";
+  // Hidden when no game in the queue can be either kind.
+  $("make-card").classList.toggle("hidden", waiting().length > 0 && either === 0);
 }
 
 function renderFooter() {
@@ -720,15 +828,16 @@ function renderFooter() {
   pack.classList.remove("hidden");
   pack.disabled = w.length === 0 || missingDest;
   pack.textContent = w.length > 1 ? `Compress ${w.length} games` : "Compress";
+  if (state.searches) { renderSearch(); return; }
   if (state.summary) {
     text.textContent = state.summary;
   } else if (w.length) {
     const est = w.reduce((s, item) => s + estimateOf(item), 0);
     const src = w.reduce((s, item) => s + item.info.sourceBytes, 0);
-    text.textContent = `${plural(w.length, "game")} ticked · about ${bytes(est)} from ${bytes(src)}`
-      + (missingDest ? " · choose where to save them" : "");
+    text.textContent = `${plural(w.length, "game")} selected · about ${bytes(est)} from ${bytes(src)}`
+      + (missingDest ? " · set a default folder in Settings, or choose one under Save to" : "");
   } else if (waiting().length) {
-    text.textContent = "Tick the games to compress";
+    text.textContent = "Select the games to compress";
   } else if (state.history.length) {
     const o = state.history.reduce((s, h) => s + h.originalBytes, 0);
     const p = state.history.reduce((s, h) => s + h.packedBytes, 0);
@@ -779,6 +888,7 @@ function updateRunText() {
   const total = doneCount + left + items.length;
   const frac = items.reduce((s2, i) => s2 + i.frac, 0);
   $("overall-fill").style.width = `${Math.round(((doneCount + frac) / Math.max(total, 1)) * 100)}%`;
+  bee.progress((doneCount + frac) / Math.max(total, 1));
   if (!items.length) { $("footer-text").textContent = "Compressing…"; return; }
   if (items.length === 1) {
     const item = items[0];
@@ -814,7 +924,7 @@ function askExists(item, path) {
       where.append(show);
       m.append(where);
       const own = settings.systemDest[item.info.system];
-      if (own && settings.dest && own !== settings.dest) {
+      if (!state.destOverride && own && settings.dest && own !== settings.dest) {
         m.append(el("p", "muted small", `${SYSTEMS[item.info.system]} games are saved to their own folder, set in Settings, rather than ${pathText(settings.dest)}.`));
       }
       const allRow = el("label", "check-line");
@@ -831,7 +941,7 @@ function askExists(item, path) {
       const skip = el("button", null, "Skip this game");
       const both = el("button", null, "Keep both");
       both.title = "Saves the new one with (2) after its name";
-      if (own && settings.dest && own !== settings.dest) {
+      if (!state.destOverride && own && settings.dest && own !== settings.dest) {
         const there = el("button", null, `Save to ${baseName(settings.dest) || settings.dest} instead`);
         there.title = `Saves ${SYSTEMS[item.info.system]} games to ${settings.dest} from now on`;
         there.addEventListener("click", () => {
@@ -869,7 +979,7 @@ async function packOne(item) {
   try {
     // One game at a time picks its file name, so two games never get the same one.
     const lock = state.run.planLock.then(async () => {
-      const p = await invoke("plan_output", { id: item.id, dest: destFor(item), format, taken: state.run.taken });
+      const p = await invoke("plan_output", { id: item.id, dest: discFolder(item), format, taken: state.run.taken });
       state.run.taken.push(p.output);
       return p;
     });
@@ -879,6 +989,7 @@ async function packOne(item) {
     Object.assign(item, { status: "failed", message: String(e) });
     Object.assign(row, { status: "failed", message: String(e) });
     state.run.failed++;
+    bee.gameFailed();
     return;
   }
   while (plan.exists) {
@@ -890,7 +1001,7 @@ async function packOne(item) {
     if (answer === "elsewhere") {
       // Its system's own folder was dropped: plan again in the folder now used.
       const lock = state.run.planLock.then(async () => {
-        const p = await invoke("plan_output", { id: item.id, dest: destFor(item), format, taken: state.run.taken });
+        const p = await invoke("plan_output", { id: item.id, dest: discFolder(item), format, taken: state.run.taken });
         state.run.taken.push(p.output);
         return p;
       });
@@ -913,7 +1024,7 @@ async function packOne(item) {
       const lock = state.run.planLock.then(async () => {
         const skip = [first];
         for (;;) {
-          const p = await invoke("plan_output", { id: item.id, dest: destFor(item), format, taken: [...state.run.taken, ...skip] });
+          const p = await invoke("plan_output", { id: item.id, dest: discFolder(item), format, taken: [...state.run.taken, ...skip] });
           if (!p.exists) { state.run.taken.push(p.output); return p; }
           skip.push(p.output);
         }
@@ -935,15 +1046,18 @@ async function packOne(item) {
       key: item.info.path, name: item.info.name, system: item.info.system, tracks: item.info.tracks,
       output: r.output, originalBytes: r.originalBytes, packedBytes: r.packedBytes,
       preset: r.preset, format: r.format, seconds: r.seconds, at: Date.now(), trashed: !!r.trashed,
+      set: item.info.set || null, dest: destFor(item),
     });
     if (r.trashError) toast(`${item.info.name}: ${r.trashError}`, true, 8000);
     save("history", state.history);
     state.queue = state.queue.filter((i) => i !== item);
     invoke("remove_game", { id: item.id });
     state.run.packed++;
+    bee.gameDone();
     state.run.original += r.originalBytes;
     state.run.packedBytes += r.packedBytes;
     Object.assign(row, { status: "done", output: r.output, originalBytes: r.originalBytes, packedBytes: r.packedBytes, seconds: r.seconds, preset: r.preset, format: r.format });
+    if (item.info.set) await finishSet(item.info.set);
   } else if (r.status === "cancelled") {
     Object.assign(item, { status: "waiting", frac: 0, text: null, cancelled: true });
     state.run.rows = state.run.rows.filter((x) => x !== row);
@@ -951,25 +1065,49 @@ async function packOne(item) {
     Object.assign(item, { status: "failed", message: r.message });
     Object.assign(row, { status: "failed", message: r.message });
     state.run.failed++;
+    bee.gameFailed();
   }
 }
 
-// Compresses ticked waiting games in queue order until none are left or Stop is
+// Once every disc of a multi-disc game is compressed (in this run or earlier ones), its
+// new .m3u is written beside the discs' hidden folder, listing them in order. The .m3u
+// the discs came from is never written over; it goes to the Trash with the discs' files
+// when that's asked for.
+async function finishSet(set) {
+  const done = state.history.filter((h) => h.set && h.set.key === set.key && !h.playlist);
+  const byDisc = new Map(done.map((h) => [h.set.disc, h]));
+  if (byDisc.size < set.discs) return;
+  const discs = [...byDisc.keys()].sort((a, b) => a - b).map((n) => byDisc.get(n));
+  try {
+    const playlist = await invoke("write_playlist", { dest: discs[0].dest, title: set.title, discs: discs.map((h) => h.output), source: set.m3u || null });
+    for (const h of discs) h.playlist = playlist;
+    save("history", state.history);
+    if (set.m3u && settings.trashOriginals) invoke("trash_hives", { paths: [set.m3u] }).catch(() => {});
+    toast(`Made ((${baseName(playlist)})) for the ${set.discs} discs of **${set.title}**`, false, 5000);
+  } catch (e) {
+    toast(`${set.title}: couldn't write its .m3u (${e})`, true);
+  }
+}
+
+// Compresses selected waiting games in queue order until none are left or Stop is
 // pressed. Games added meanwhile join the end and are compressed too.
 async function runQueue() {
+  if (state.running || !toDo().length) return;
+  if (!await confirmRun()) return;
   if (state.running) return;
   state.running = true;
   state.cancelling = false;
   state.summary = null;
   state.run = {
-    existsAnswer: null, askLock: Promise.resolve(), skippedNow: new Set(), planLock: Promise.resolve(), taken: [],
+    existsAnswer: settings.existingFile === "ask" ? null : settings.existingFile, askLock: Promise.resolve(), skippedNow: new Set(), planLock: Promise.resolve(), taken: [],
     packed: 0, original: 0, packedBytes: 0, failed: 0, skipped: 0, rows: [], started: Date.now(),
   };
   // Measuring would slow compressing down; and the computer shouldn't sleep meanwhile.
   invoke("cancel_measure");
   invoke("keep_awake", { on: true }).catch(() => {});
   renderCompress();
-  // A few workers, each taking the next ticked game until none are left or Stop is
+  bee.start();
+  // A few workers, each taking the next selected game until none are left or Stop is
   // pressed. (packOne marks its game at once, so two workers never take the same one.)
   const next = () => state.queue.find((i) => i.status === "waiting" && i.selected && i.id !== null && destFor(i) && !state.run.skippedNow.has(i));
   const worker = async () => {
@@ -993,6 +1131,8 @@ async function runQueue() {
   const summary = parts.join(" · ") || "Nothing compressed";
   state.summary = summary[0].toUpperCase() + summary.slice(1);
   run.stopped = state.cancelling;
+  // Nothing compressed ends with the bee's shrug, not its celebration.
+  if (run.stopped || !run.packed) bee.stop(); else bee.finish();
   run.seconds = (Date.now() - run.started) / 1000;
   state.running = false;
   state.cancelling = false;
@@ -1008,7 +1148,7 @@ async function runQueue() {
 // games compressed until the window comes forward again.
 let badgeCount = 0;
 async function notifyDone(run, summary) {
-  if (document.hasFocus()) return;
+  if (document.hasFocus() || !settings.notifyDone) return;
   badgeCount += run.packed;
   try { if (badgeCount) await T.window.getCurrentWindow().setBadgeCount(badgeCount); } catch { /* no badge here */ }
   try {
@@ -1078,8 +1218,19 @@ function showRunSummary(run) {
 
 // ---------- wiring ----------
 
-document.querySelectorAll(".add-games").forEach((b) => b.addEventListener("click", (e) => { e.stopPropagation(); addGamesMenu(b); }));
+document.querySelectorAll(".add-games").forEach((b) => b.addEventListener("click", (e) => { e.stopPropagation(); addGamesMenu(); }));
 $("pick-dest").addEventListener("click", pickDest);
+$("dest-defaults").addEventListener("click", useDefaultDests);
+// Right-click on Save to: Show in Finder, and back to the defaults.
+$("pick-dest").addEventListener("contextmenu", (e) => {
+  e.preventDefault();
+  const shown = state.destOverride || settings.dest;
+  showMenu($("pick-dest"), [
+    { label: "Choose a folder…", action: pickDest },
+    { label: "Show in Finder", disabled: !shown, action: () => reveal(shown) },
+    { label: "Use defaults", disabled: !state.destOverride, action: useDefaultDests },
+  ]);
+});
 $("clear-finished").addEventListener("click", clearFinished);
 $("remove-all").addEventListener("click", removeAll);
 $("pack").addEventListener("click", runQueue);

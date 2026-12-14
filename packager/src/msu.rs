@@ -105,11 +105,24 @@ pub struct GameProblem {
 /// `-N.pcm` tracks for it is also taken as a game, since a few releases ship without
 /// the (often empty) `.msu`. A game that can't be opened is returned as a problem.
 pub fn find_games(dir: &Path, recursive: bool) -> Result<Vec<std::result::Result<MsuFolder, GameProblem>>> {
+    find_games_with(dir, recursive, &|_| true)
+}
+
+/// [`find_games`], telling `on_dir` each folder it looks in; `on_dir` returning false
+/// stops the search (an error saying so).
+pub fn find_games_with(
+    dir: &Path,
+    recursive: bool,
+    on_dir: &dyn Fn(&Path) -> bool,
+) -> Result<Vec<std::result::Result<MsuFolder, GameProblem>>> {
     let mut out = Vec::new();
     let mut dirs = vec![dir.to_path_buf()];
     let mut first = true;
     while let Some(d) = dirs.pop() {
-        let files = match list_files(&d) {
+        if !on_dir(&d) {
+            anyhow::bail!("stopped");
+        }
+        let (files, subdirs) = match list_dir(&d) {
             Ok(f) => f,
             Err(e) if !first => {
                 out.push(Err(GameProblem { path: d.clone(), message: format!("{e:#}") }));
@@ -119,11 +132,6 @@ pub fn find_games(dir: &Path, recursive: bool) -> Result<Vec<std::result::Result
         };
         first = false;
         if recursive {
-            let mut subdirs: Vec<PathBuf> = std::fs::read_dir(&d)?
-                .filter_map(|e| e.ok().map(|e| e.path()))
-                .filter(|p| p.is_dir() && !is_hidden(p))
-                .collect();
-            subdirs.sort();
             dirs.extend(subdirs.into_iter().rev());
         }
         let msus: Vec<&PathBuf> =
@@ -162,6 +170,32 @@ fn is_rom(p: &Path) -> bool {
 
 fn is_hidden(p: &Path) -> bool {
     p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.'))
+}
+
+/// A folder's files and subfolders (sorted, hidden ones left out), read once. The kind of
+/// each entry comes with the listing, so no file is looked up on its own.
+fn list_dir(dir: &Path) -> Result<(Vec<PathBuf>, Vec<PathBuf>)> {
+    let mut files = Vec::new();
+    let mut dirs = Vec::new();
+    for entry in std::fs::read_dir(dir).with_context(|| format!("can't read {}", dir.display()))? {
+        let entry = entry?;
+        let path = entry.path();
+        if is_hidden(&path) {
+            continue;
+        }
+        // A link is followed, as before.
+        let kind = entry.file_type()?;
+        let (is_dir, is_file) =
+            if kind.is_symlink() { (path.is_dir(), path.is_file()) } else { (kind.is_dir(), kind.is_file()) };
+        if is_dir {
+            dirs.push(path);
+        } else if is_file {
+            files.push(path);
+        }
+    }
+    files.sort();
+    dirs.sort();
+    Ok((files, dirs))
 }
 
 fn list_files(dir: &Path) -> Result<Vec<PathBuf>> {

@@ -11,7 +11,7 @@ T.webview.getCurrentWebview().onDragDropEvent(({ payload }) => {
   if (payload.type === "enter" || payload.type === "over") {
     const paths = payload.paths || [];
     if (paths.length) {
-      $("drag-text").textContent = paths.every(opensInPlayer) ? "Drop to open in the Player" : "Drop to add to the Compress queue";
+      $("drag-text").textContent = paths.every(opensInPlayer) ? "Drop to open in the Music Player" : "Drop to add to the Compress queue";
     }
     veil.classList.remove("hidden");
     document.body.classList.add("dragging");
@@ -36,14 +36,15 @@ async function takeOpened() {
 T.event.listen("opened", takeOpened);
 
 (async function start() {
+  initInfoIcons();
   try {
     const v = await T.app.getVersion();
     document.querySelectorAll(".app-version").forEach((e) => { e.textContent = v; });
   } catch { /* unknown */ }
   const main = playlistById(MAIN_ID);
   lib.selected = main.items.length ? { kind: "playlist", id: MAIN_ID } : { kind: "home" };
-  restoreResume();
-  showView("player");
+  if (settings.resumeOnStart) restoreResume();
+  showView(settings.openOn || "player");
   renderTransport();
   renderCompress();
   await takeOpened();

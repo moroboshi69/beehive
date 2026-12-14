@@ -102,7 +102,18 @@ async function chooseHive() {
 
 // Shows a .hive in the Player and checks it in the background. `fromSystem`: Finder or
 // Explorer opened it, so its tracks also join the Main Playlist (and play, if nothing is).
+// A multi-disc game (.m3u): each of its discs, in order.
+async function playlistDiscs(path) {
+  try { return await invoke("read_playlist", { path }); } catch (e) { toast(`Can't open ${baseName(path)}: ${e}`, true, 10000); return []; }
+}
+
 async function openHiveInPlayer(path, fromSystem = false) {
+  // A multi-disc game: every disc opens, the first one shown.
+  if (/\.m3u$/i.test(path)) {
+    const discs = await playlistDiscs(path);
+    for (const d of [...discs].reverse()) await openHiveInPlayer(d, fromSystem && d === discs[0]);
+    return;
+  }
   let info;
   try {
     info = await invoke("open_hive", { path });
@@ -245,12 +256,14 @@ function hiveView(info) {
   const head = el("div", "hive-head");
   const art = el("button", `art clickable sys-${info.system}`);
   art.textContent = SYSTEMS[info.system] || "";
-  art.title = info.kind === "hive" ? "Change box art (stored in the .hive)…" : "Change box art…";
-  art.setAttribute("aria-label", `Box art for ${info.title}: change it`);
-  art.addEventListener("click", () => changeArt(info.system, info.title, info.kind === "hive" ? info.path : null));
+  art.title = "Info: pictures, game details and everything about this file";
+  art.setAttribute("aria-label", `Info for ${info.title}`);
+  art.addEventListener("click", () => infoDialog(info.path));
   fillGameArt(art, info.system, info.title, info.path, hasBoxart(info));
   const titles = el("div", "hive-titles");
-  titles.append(el("div", "eyebrow", `${SYSTEMS[info.system] || "CD"} game${info.kind === "chd" ? " · .chd disc image" : ""}`));
+  const eb = el("div", "eyebrow");
+  eb.append(rich(`${SYSTEMS[info.system] ? `((${info.system}))` : "CD"} ((${info.kind === "chd" ? ".chd" : ".hive"}))`));
+  titles.append(eb);
   titles.append(el("h2", "hive-title", info.title));
   const codecs = [...new Set(info.tracks.map((t) => (t.codec === "ogg" ? "Ogg Vorbis" : t.codec === "cd" ? "CD audio" : t.codec.toUpperCase())))].join(", ");
   titles.append(el("div", "muted", [plural(info.tracks.length, "track"), info.tracks.length ? `${duration(info.seconds)} of music` : "", codecs, bytes(info.bytes)].filter(Boolean).join(" · ")));
@@ -278,12 +291,9 @@ function hiveView(info) {
   add.addEventListener("click", (e) => { e.stopPropagation(); playlistMenu(add, items); });
   const extract = el("button", null, "Extract…");
   extract.addEventListener("click", () => extractDialog(info));
-  const more = el("button", null, "Info…");
-  more.title = "Pictures, game details and everything about this file";
-  more.addEventListener("click", () => infoDialog(info.path));
   const show = el("button", null, "Show in Finder");
   show.addEventListener("click", () => reveal(info.path));
-  actions.append(playAll, add, more);
+  actions.append(playAll, add);
   if (info.kind === "hive") actions.append(extract);
   actions.append(show);
   v.append(actions);
@@ -568,7 +578,8 @@ const RATE = 44100;
 const FIRST_PIECE = RATE; // 1 s, to start quickly
 const PIECE = RATE * 3;
 const AHEAD = 6; // seconds scheduled ahead
-const FADE = 8;
+// How long a looping track takes to fade out: Settings › Fade-out.
+const fadeSeconds = () => settings.fadeSeconds || 8;
 
 const player = {
   ctx: null, out: null, fade: null,
@@ -748,7 +759,7 @@ function fill() {
       if (loops && (settings.repeat === "one" || settings.loopCount < 0 || c.ends < settings.loopCount)) { c.pos = L; continue; }
       if (loops) {
         if (c.fadeEnd === null) {
-          c.fadeEnd = c.at + FADE;
+          c.fadeEnd = c.at + fadeSeconds();
           const g = player.fade.gain;
           g.setValueAtTime(1, c.at);
           g.linearRampToValueAtTime(0, c.fadeEnd);
@@ -880,6 +891,7 @@ function tick() {
 
 // Everything that was queued has played.
 function stopped() {
+  const hadSleep = !!player.sleep;
   clearSchedule();
   player.playing = false;
   player.stoppedAtEnd = true;
@@ -887,6 +899,20 @@ function stopped() {
   player.ctx.suspend();
   renderTransport();
   saveResume();
+  if (settings.afterGame === "next" && !hadSleep) playNextGame();
+}
+
+// Settings › When a game's music ends › Play the next game: the next game in the
+// Library's order (or the recent games), from its first track.
+async function playNextGame() {
+  const ctx = player.context;
+  if (!ctx || ctx.kind !== "hive") return;
+  const seq = gameSequence(ctx.path);
+  const next = seq[seq.indexOf(ctx.path) + 1];
+  if (!next) return;
+  const info = await hiveInfo(next);
+  if (!info || !info.tracks.length) return;
+  play(info.tracks.map((t) => trackItem(info, t)), 0, { kind: "hive", path: info.path });
 }
 
 async function togglePlay() {
@@ -1048,6 +1074,7 @@ function restoreResume() {
 let scrubbing = false;
 function renderTransport() {
   const it = player.current();
+  if (typeof markPlayingTracks === "function") markPlayingTracks(it);
   const loading = it && player.cursor && player.cursor.index === player.index && !player.segs.length && player.playing;
   $("np-title").textContent = it ? trackName(it) : "Nothing playing";
   $("np-sub").textContent = it ? `${it.title}${loading ? " · loading…" : ""}` : "";
@@ -1137,7 +1164,13 @@ function mediaSession() {
     const pl = await newPlaylist();
     if (pl) { lib.selected = { kind: "playlist", id: pl.id }; renderPlayerNav(); renderPlayerContent(); }
   });
-  viewHooks.player = async () => { await refreshMissing(); renderPlayerNav(); renderPlayerContent(); };
+  // Drawn at once; files that went missing are marked when the disk answers (a sleeping
+// external drive can take many seconds to wake).
+viewHooks.player = () => {
+  renderPlayerNav();
+  renderPlayerContent();
+  refreshMissing().then(() => { if (currentView === "player") { renderPlayerNav(); renderPlayerContent(); } });
+};
 })();
 
 // ---------- hover hints ----------
@@ -1197,7 +1230,7 @@ const SHORTCUTS = [
   ["⌘O", "Open a .hive"],
   ["⌘N", "New Hive (the Compress screen)"],
   ["⌘F", "Search the Library"],
-  ["⌘1 – ⌘4", "Player, Library, Compress, Settings"],
+  ["⌘1 – ⌘4", "Music Player, Library, Compress, Settings"],
 ];
 
 document.addEventListener("keydown", (e) => {

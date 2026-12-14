@@ -81,6 +81,19 @@ impl Game {
         }
     }
 
+    /// The disc of a disc game, to change.
+    pub fn disc_mut(&mut self) -> Option<&mut DiscGame> {
+        match self {
+            Game::Msu1(_) => None,
+            Game::MsuMd(g) | Game::SegaCd(g) | Game::PceCd(g) | Game::ChdOnly(g) => Some(g),
+        }
+    }
+
+    /// Which disc of a multi-disc game this is, if it's one.
+    pub fn set(&self) -> Option<&crate::multidisc::DiscSet> {
+        self.disc().and_then(|d| d.set.as_ref())
+    }
+
     /// What the game can be made into, the default first: a `.hive` for every game but
     /// PlayStation, Saturn and Dreamcast discs, and a `.chd` for every disc game whose
     /// image isn't a `.chd` already.
@@ -234,18 +247,19 @@ pub fn open_any_file(path: &Path) -> Result<Game> {
 /// Saturn or Dreamcast game. A disc of none of these fails with [`NotForBeehive`].
 fn open_lone_disc(path: &Path) -> Result<Game> {
     let is_gdi = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("gdi"));
+    // The disc is read once, and each console's check looks at what was read.
+    let toc = crate::disc::read_image(path)?;
     if !is_gdi {
-        let segacd = DiscGame::open_segacd(path);
+        let segacd = DiscGame::open_segacd_toc(path, toc.clone());
         if let Ok(g) = segacd {
             return Ok(Game::SegaCd(g));
         }
-        match DiscGame::open_pcecd(path) {
+        match DiscGame::open_pcecd_toc(path, toc.clone()) {
             Ok(g) => return Ok(Game::PceCd(g)),
             Err(e) if format!("{e:#}").contains("isn't a PC Engine CD disc") => {}
             Err(e) => return Err(e),
         }
     }
-    let toc = crate::disc::read_image(path)?;
     let is_chd = toc.format == crate::disc::ImageFormat::Chd;
     match DiscGame::open_chd_only(path, toc)? {
         Some(g) if is_chd => Err(NotForBeehive(format!(
@@ -271,24 +285,134 @@ fn open_lone_disc(path: &Path) -> Result<Game> {
 /// that a `.chd` of the same name stands for, or that is one of a CUE sheet's files, isn't
 /// a game of its own. Games that can't be opened are returned as problems.
 pub fn find_games(dir: &Path, recursive: bool) -> Result<Vec<std::result::Result<Game, GameProblem>>> {
+    find_games_with(dir, recursive, &|_| true)
+}
+
+/// [`find_games`], telling `on_dir` each folder it looks in (each is looked in twice: for
+/// MSU-1 games, then for disc games); `on_dir` returning false stops the search.
+pub fn find_games_with(
+    dir: &Path,
+    recursive: bool,
+    on_dir: &dyn Fn(&Path) -> bool,
+) -> Result<Vec<std::result::Result<Game, GameProblem>>> {
     let mut out: Vec<std::result::Result<Game, GameProblem>> =
-        msu::find_games(dir, recursive)?.into_iter().map(|g| g.map(Game::Msu1)).collect();
-    let (roms, discs) = disc_files(dir, recursive);
+        msu::find_games_with(dir, recursive, on_dir)?.into_iter().map(|g| g.map(Game::Msu1)).collect();
+    let (roms, mut discs, playlists) = disc_files(dir, recursive, on_dir)?;
+    // A playlist's discs are opened as its game's discs, not on their own (they're often
+    // in a hidden folder, which the search doesn't look in).
+    let mut sets: Vec<(PathBuf, Vec<PathBuf>)> = Vec::new();
+    for m3u in playlists {
+        let Ok(list) = crate::multidisc::read_m3u(&m3u) else { continue };
+        // Only playlists of CD images Beehive can compress (not one of .hive files, say).
+        let images = |p: &PathBuf| {
+            p.extension().is_some_and(|e| crate::disc::IMAGE_EXTENSIONS.iter().any(|x| e.eq_ignore_ascii_case(x)))
+        };
+        if list.len() < 2 || !list.iter().all(images) {
+            continue;
+        }
+        let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        let listed: HashSet<PathBuf> = list.iter().map(|p| canon(p)).collect();
+        discs.retain(|d| !listed.contains(&canon(d)));
+        sets.push((m3u, list));
+    }
     for rom in roms {
         out.push(
             DiscGame::open_md(&rom).map(Game::MsuMd).map_err(|e| GameProblem { path: rom, message: format!("{e:#}") }),
         );
     }
     for disc in discs {
+        if !on_dir(crate::msu::folder_of(&disc)) {
+            bail!("stopped");
+        }
         match open_lone_disc(&disc) {
             Ok(g) => out.push(Ok(g)),
-            // A disc for another console isn't a problem worth showing.
-            Err(e) if e.downcast_ref::<NotForBeehive>().is_some() && !looks_broken(&disc) => {}
+            // A disc for another console isn't a problem worth showing. (It was read to
+            // know that, so it isn't broken.)
+            Err(e) if e.downcast_ref::<NotForBeehive>().is_some() => {}
             Err(e) => out.push(Err(GameProblem { path: disc, message: format!("{e:#}") })),
         }
     }
+    for (m3u, list) in sets {
+        out.extend(open_set(&m3u, list, on_dir)?);
+    }
+    group_by_name(&mut out);
     out.sort_by(|a, b| key(a).cmp(key(b)));
     Ok(out)
+}
+
+/// The discs an `.m3u` lists, as one game's discs. Discs for another console are left out
+/// quietly (a playlist of PlayStation `.chd` files has nothing to compress).
+pub fn open_playlist(m3u: &Path) -> Result<Vec<std::result::Result<Game, GameProblem>>> {
+    let list = crate::multidisc::read_m3u(m3u)?;
+    if list.is_empty() {
+        bail!("{} lists no discs", m3u.display());
+    }
+    open_set(m3u, list, &|_| true)
+}
+
+fn open_set(
+    m3u: &Path,
+    list: Vec<PathBuf>,
+    on_dir: &dyn Fn(&Path) -> bool,
+) -> Result<Vec<std::result::Result<Game, GameProblem>>> {
+    let title = m3u.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+    let count = list.len();
+    let mut out = Vec::new();
+    for (i, disc) in list.into_iter().enumerate() {
+        if !on_dir(crate::msu::folder_of(&disc)) {
+            bail!("stopped");
+        }
+        let set =
+            crate::multidisc::DiscSet { title: title.clone(), disc: i + 1, discs: count, m3u: Some(m3u.to_path_buf()) };
+        match open_lone_disc(&disc) {
+            Ok(mut g) => {
+                if let Some(d) = g.disc_mut() {
+                    d.set = Some(set);
+                }
+                out.push(Ok(g));
+            }
+            Err(e) if e.downcast_ref::<NotForBeehive>().is_some() => {}
+            Err(e) => out.push(Err(GameProblem { path: disc, message: format!("{e:#}") })),
+        }
+    }
+    Ok(out)
+}
+
+/// Discs named "Game (Disc 1)", "Game (Disc 2)"… in one folder, for one console, with no
+/// playlist, are made one game's discs.
+fn group_by_name(games: &mut [std::result::Result<Game, GameProblem>]) {
+    use std::collections::HashMap;
+    let mut groups: HashMap<(PathBuf, String, String), Vec<(usize, usize)>> = HashMap::new();
+    for (i, g) in games.iter().enumerate() {
+        let Ok(g) = g else { continue };
+        if matches!(g, Game::MsuMd(_)) {
+            continue;
+        }
+        let Some(d) = g.disc() else { continue };
+        if d.set.is_some() {
+            continue;
+        }
+        let Some((name, n)) = crate::multidisc::disc_number(&d.base_name) else { continue };
+        groups
+            .entry((crate::msu::folder_of(&d.image).to_path_buf(), name, format!("{:?}", d.system)))
+            .or_default()
+            .push((i, n));
+    }
+    for ((_, title, _), mut members) in groups {
+        members.sort_by_key(|&(_, n)| n);
+        // Disc 1, 2, 3…: one of each, none missing.
+        if members.len() < 2 || members.iter().enumerate().any(|(k, &(_, n))| n != k + 1) {
+            continue;
+        }
+        let count = members.len();
+        for (i, n) in members {
+            if let Ok(g) = &mut games[i] {
+                if let Some(d) = g.disc_mut() {
+                    d.set = Some(crate::multidisc::DiscSet { title: title.clone(), disc: n, discs: count, m3u: None });
+                }
+            }
+        }
+    }
 }
 
 fn key(g: &std::result::Result<Game, GameProblem>) -> &Path {
@@ -299,44 +423,68 @@ fn key(g: &std::result::Result<Game, GameProblem>) -> &Path {
     }
 }
 
-/// A CD image that can't even be read (rather than one for another console).
-fn looks_broken(image: &Path) -> bool {
-    crate::disc::read_image(image).is_err()
-}
-
-/// MSU-MD ROMs (with a CD image beside them), and CD images with no ROM beside them,
-/// leaving out a `.cue` or `.iso` beside a `.chd` of the same name and the files a CUE
-/// sheet names.
-fn disc_files(dir: &Path, recursive: bool) -> (Vec<PathBuf>, Vec<PathBuf>) {
+/// MSU-MD ROMs (with a CD image beside them), CD images with no ROM beside them (leaving
+/// out a `.cue` or `.iso` beside a `.chd` of the same name and the files a CUE sheet
+/// names), and `.m3u` playlists.
+#[allow(clippy::type_complexity)]
+fn disc_files(
+    dir: &Path,
+    recursive: bool,
+    on_dir: &dyn Fn(&Path) -> bool,
+) -> Result<(Vec<PathBuf>, Vec<PathBuf>, Vec<PathBuf>)> {
     let mut roms = Vec::new();
+    let mut playlists = Vec::new();
     let mut discs = Vec::new();
     let mut used: HashSet<PathBuf> = HashSet::new();
     let mut dirs = vec![dir.to_path_buf()];
+    let ext_of = |p: &Path| p.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    let stem_of = |p: &Path| p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     while let Some(d) = dirs.pop() {
+        if !on_dir(&d) {
+            bail!("stopped");
+        }
         let Ok(entries) = std::fs::read_dir(&d) else {
             continue;
         };
-        for path in entries.filter_map(|e| e.ok().map(|e| e.path())) {
-            let hidden = path.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.'));
-            if hidden {
+        // The folder is listed once; "is there a Game.chd beside Game.md?" is then a
+        // lookup in this list, not another read of the folder.
+        let mut files = Vec::new();
+        for e in entries.flatten() {
+            let path = e.path();
+            if path.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.')) {
                 continue;
             }
-            if path.is_dir() {
+            let Ok(kind) = e.file_type() else { continue };
+            let (is_dir, is_file) =
+                if kind.is_symlink() { (path.is_dir(), path.is_file()) } else { (kind.is_dir(), kind.is_file()) };
+            if is_dir {
                 if recursive {
                     dirs.push(path);
                 }
-            } else if discgame::is_md_rom(&path) {
+            } else if is_file {
+                files.push(path);
+            }
+        }
+        let names: HashSet<(String, String)> = files.iter().map(|p| (stem_of(p), ext_of(p))).collect();
+        let beside = |stem: &str, ext: &str| names.contains(&(stem.to_string(), ext.to_string()));
+        for path in files {
+            let (stem, ext) = (stem_of(&path), ext_of(&path));
+            if ext == "m3u" {
+                playlists.push(path);
+                continue;
+            }
+            if discgame::ROM_EXTENSIONS.contains(&ext.as_str()) && (beside(&stem, "chd") || beside(&stem, "cue")) {
                 roms.push(path);
-            } else if discgame::is_lone_disc(&path) {
-                let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+            } else if crate::disc::IMAGE_EXTENSIONS.contains(&ext.as_str())
+                && !discgame::ROM_EXTENSIONS.iter().any(|e| beside(&stem, e))
+            {
                 if ext == "cue" {
                     used.extend(crate::disc::cue_files(&path));
                 }
                 if ext == "gdi" {
                     used.extend(crate::disc::gdi_files(&path));
                 }
-                let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-                if ext != "chd" && discgame::sibling(&d, &stem, "chd").is_some() {
+                if ext != "chd" && beside(&stem, "chd") {
                     continue;
                 }
                 discs.push(path);
@@ -344,5 +492,5 @@ fn disc_files(dir: &Path, recursive: bool) -> (Vec<PathBuf>, Vec<PathBuf>) {
         }
     }
     discs.retain(|p| !used.contains(p));
-    (roms, discs)
+    Ok((roms, discs, playlists))
 }

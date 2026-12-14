@@ -44,6 +44,8 @@ pub struct DiscGame {
     /// The CD image: a `.chd`, a `.cue` (with the files it names) or an `.iso`.
     pub image: PathBuf,
     pub toc: disc::DiscToc,
+    /// Which disc of a multi-disc game this is, if it's one (see [`crate::multidisc`]).
+    pub set: Option<crate::multidisc::DiscSet>,
 }
 
 impl DiscGame {
@@ -72,24 +74,39 @@ impl DiscGame {
         if toc.audio_tracks().next().is_none() {
             bail!("{} has no audio tracks", image.display());
         }
-        Ok(DiscGame { system: System::Megadrive, base_name: stem, rom: Some(rom), image, toc })
+        Ok(DiscGame { system: System::Megadrive, base_name: stem, rom: Some(rom), image, toc, set: None })
     }
 
     /// Opens the Sega CD game whose CD image (`.chd`, `.cue` or `.iso`) is `path`: its
     /// first track is a Sega CD data track.
     pub fn open_segacd(path: &Path) -> Result<DiscGame> {
-        let toc = read_image(path)?;
+        Self::open_segacd_toc(path, read_image(path)?)
+    }
+
+    /// [`Self::open_segacd`] for a disc already read.
+    pub fn open_segacd_toc(path: &Path, toc: disc::DiscToc) -> Result<DiscGame> {
         if !is_segacd_disc(&toc)? {
             bail!("{} isn't a Sega CD disc (its first track isn't a Sega CD data track)", path.display());
         }
         toc.check_data_only_first().with_context(|| format!("reading {}", path.display()))?;
-        Ok(DiscGame { system: System::Megacd, base_name: stem(path), rom: None, image: path.to_path_buf(), toc })
+        Ok(DiscGame {
+            system: System::Megacd,
+            base_name: stem(path),
+            rom: None,
+            image: path.to_path_buf(),
+            toc,
+            set: None,
+        })
     }
 
     /// Opens the PC Engine CD game whose CD image (`.chd`, `.cue` or `.iso`) is `path`:
     /// its first data track starts with the PC Engine CD-ROM boot sector.
     pub fn open_pcecd(path: &Path) -> Result<DiscGame> {
-        let toc = read_image(path)?;
+        Self::open_pcecd_toc(path, read_image(path)?)
+    }
+
+    /// [`Self::open_pcecd`] for a disc already read.
+    pub fn open_pcecd_toc(path: &Path, toc: disc::DiscToc) -> Result<DiscGame> {
         if !is_pcecd_disc(&toc)? {
             bail!("{} isn't a PC Engine CD disc (no PC Engine CD-ROM boot sector)", path.display());
         }
@@ -112,7 +129,14 @@ impl DiscGame {
         if toc.tracks.first().is_some_and(|t| t.stored_pregap != 0) {
             bail!("{}: track 1 has a stored pregap, which isn't supported yet", path.display());
         }
-        Ok(DiscGame { system: System::Pcecd, base_name: stem(path), rom: None, image: path.to_path_buf(), toc })
+        Ok(DiscGame {
+            system: System::Pcecd,
+            base_name: stem(path),
+            rom: None,
+            image: path.to_path_buf(),
+            toc,
+            set: None,
+        })
     }
 
     /// Opens a disc that Beehive can only make into a `.chd` (no core of ours plays it from
@@ -122,7 +146,7 @@ impl DiscGame {
         let Some(system) = chd_only_system(&toc)? else {
             return Ok(None);
         };
-        Ok(Some(DiscGame { system, base_name: stem(path), rom: None, image: path.to_path_buf(), toc }))
+        Ok(Some(DiscGame { system, base_name: stem(path), rom: None, image: path.to_path_buf(), toc, set: None }))
     }
 
     pub fn system(&self) -> System {
@@ -258,10 +282,11 @@ pub fn chd_only_system(toc: &disc::DiscToc) -> Result<Option<System>> {
 
 /// The file `stem.ext` in `dir`, matching the extension in any case.
 pub(crate) fn sibling(dir: &Path, stem: &str, ext: &str) -> Option<PathBuf> {
+    // The name is compared first: asking the disk whether it's a file only for a match.
     std::fs::read_dir(dir).ok()?.filter_map(|e| e.ok()).map(|e| e.path()).find(|p| {
-        p.is_file()
-            && p.file_stem().is_some_and(|s| s.to_string_lossy() == stem)
+        p.file_stem().is_some_and(|s| s.to_string_lossy() == stem)
             && p.extension().is_some_and(|e| e.to_string_lossy().eq_ignore_ascii_case(ext))
+            && p.is_file()
     })
 }
 

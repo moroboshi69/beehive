@@ -1,6 +1,6 @@
 [package]
 name = "beehive-gui"
-version = "0.2.0"
+version = "0.2.11"
 edition = "2024"
 description = "Beehive: play .hive files, and compress games with streamed music into them (desktop app)"
 authors = ["Sean B. Moore"]
@@ -25,3 +25,8 @@ trash = "5"
 keepawake = "0.6.1"
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = "0.3"
+objc2-app-kit = "0.3"

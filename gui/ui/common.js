@@ -43,7 +43,21 @@ const settings = {
   deviceArt: saved("deviceArt", true),
   // The folder each system's games go into on a device (Knulli and Batocera names).
   deviceFolders: { snes: "snes", megadrive: "megadrive", megacd: "segacd", pcecd: "pcenginecd", ...saved("deviceFolders", {}) },
+  theme: saved("theme", "system"), // system | light | dark
+  openOn: saved("openOn", "player"), // player | library | compress
+  watchLibrary: saved("watchLibrary", true),
+  existingFile: saved("existingFile", "ask"), // ask | skip | both
+  notifyDone: saved("notifyDone", true),
+  fadeSeconds: saved("fadeSeconds", 8),
+  resumeOnStart: saved("resumeOnStart", true),
+  afterGame: saved("afterGame", "stop"), // stop | next
+  // Discs named "(Disc 1)", "(Disc 2)" with no .m3u are one game's discs, given a new .m3u.
+  groupDiscs: saved("groupDiscs", true),
+  deviceExisting: saved("deviceExisting", "ask"), // ask | skip | overwrite
 };
+// Light, dark, or the Mac's own choice (style.css keys its colours off data-theme).
+function applyTheme() { document.documentElement.dataset.theme = settings.theme; }
+applyTheme();
 function saveSetting(key, value) { settings[key] = value; save(key, value); }
 
 // ---------- formatting ----------
@@ -87,6 +101,7 @@ function el(tag, cls, text) {
 
 function sub(parts) { return el("div", "game-sub", parts.filter(Boolean).join(" · ")); }
 
+const LIBRARY_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h4v16H4zM10 4h4v16h-4zM16.5 5l3.5-.9 3 15.5-3.5.9z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" transform="translate(-1 0)"/></svg>';
 const FOLDER_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>';
 const PLAY_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5l12 7-12 7z" fill="currentColor"/></svg>';
 const MORE_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1.8" fill="currentColor"/><circle cx="12" cy="12" r="1.8" fill="currentColor"/><circle cx="19" cy="12" r="1.8" fill="currentColor"/></svg>';
@@ -108,14 +123,26 @@ function systemBadge(system) {
 let toastTimer = null;
 // `action`: { label, run } adds a button (e.g. Undo) that runs it and hides the toast.
 let toastAction = null;
+// A message at the bottom. Errors (`bad`) stay until closed, with Copy details, so they
+// can't be missed and are easy to pass on.
 function toast(text, bad = false, ms = 5000, action = null) {
   const t = $("toast");
-  t.textContent = text;
+  t.replaceChildren(rich(text));
   toastAction = action;
   if (action) {
     const b = el("button", "toast-action", action.label);
     b.addEventListener("click", () => { t.classList.add("hidden"); toastAction = null; action.run(); });
     t.append(b);
+  }
+  if (bad) {
+    ms = 0;
+    const copy = el("button", "toast-action", "Copy details");
+    copy.addEventListener("click", () => { copyText(`Beehive ${document.querySelector(".app-version")?.textContent || ""}: ${plainText(text)}`); copy.textContent = "Copied"; });
+    const close = el("button", "toast-action toast-close", "×");
+    close.title = "Close";
+    close.setAttribute("aria-label", "Close");
+    close.addEventListener("click", () => t.classList.add("hidden"));
+    t.append(copy, close);
   }
   t.classList.toggle("bad", bad);
   t.classList.remove("hidden");
@@ -148,6 +175,8 @@ async function reveal(path) {
 // ---------- pop-up menu ----------
 
 // Shows a menu under `anchor`: items are { label, action, disabled, danger } or "-".
+let lastContext = null;
+document.addEventListener("contextmenu", (e) => { lastContext = { x: e.clientX, y: e.clientY, at: Date.now() }; }, true);
 function showMenu(anchor, items) {
   const m = $("menu");
   m.replaceChildren();
@@ -160,7 +189,11 @@ function showMenu(anchor, items) {
     m.append(b);
   }
   m.classList.remove("hidden");
-  const r = anchor.getBoundingClientRect();
+  // A right-click opens the menu where the pointer is; a button's menu opens under it.
+  const r = lastContext && Date.now() - lastContext.at < 500
+    ? { left: lastContext.x, right: lastContext.x, top: lastContext.y, bottom: lastContext.y }
+    : anchor.getBoundingClientRect();
+  lastContext = null;
   const w = m.offsetWidth, h = m.offsetHeight;
   let left = Math.min(r.left, window.innerWidth - w - 8);
   let top = r.bottom + 4;
@@ -233,3 +266,138 @@ function showView(view) {
   document.body.classList.toggle("has-selbar", view === "library" && !!bar && !bar.classList.contains("hidden"));
 }
 document.querySelectorAll(".tabs button").forEach((b) => b.addEventListener("click", () => showView(b.dataset.view)));
+
+// ---------- ⓘ info icons ----------
+// A small yellow ⓘ. Hovering shows the short description; a click opens the long one (a
+// few points) in a small box where it was clicked, when it says more than the short one.
+// In the page's HTML: <button class="info-i" data-short="…" data-long="point|point">.
+function infoIcon(short, long) {
+  const b = el("button", "info-i");
+  b.dataset.short = short;
+  if (long) b.dataset.long = [].concat(long).join("|");
+  wireInfoIcon(b);
+  return b;
+}
+
+function wireInfoIcon(b) {
+  if (b.dataset.wired) return;
+  b.dataset.wired = "1";
+  b.type = "button";
+  b.textContent = "i";
+  const short = b.dataset.short || "";
+  const points = (b.dataset.long || "").split("|").map((x) => x.trim()).filter(Boolean);
+  b.title = plainText(short);
+  b.setAttribute("aria-label", `About this: ${plainText(short)}`);
+  const more = points.length && plainText(points.join(" ")).length > plainText(short).length;
+  b.classList.toggle("no-more", !more);
+  b.addEventListener("click", (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (more) showInfoPop(e.clientX, e.clientY, points);
+  });
+}
+
+function initInfoIcons(root = document) {
+  root.querySelectorAll(".info-i").forEach(wireInfoIcon);
+  // Text written with labels in the page's HTML (data-rich), drawn as such.
+  root.querySelectorAll("[data-rich]").forEach((e) => { e.replaceChildren(rich(e.textContent)); e.removeAttribute("data-rich"); });
+}
+
+function showInfoPop(x, y, points) {
+  hideInfoPop();
+  const pop = el("div", "info-pop");
+  pop.id = "info-pop";
+  pop.setAttribute("role", "dialog");
+  // One line each, no bullets. "**Name** text" shows Name in bold; "--" leaves a gap.
+  for (const p of points) {
+    if (p === "--") { pop.append(el("div", "info-pop-gap")); continue; }
+    const row = el("p");
+    row.append(rich(p));
+    pop.append(row);
+  }
+  pop.addEventListener("click", (e) => e.stopPropagation());
+  document.body.append(pop);
+  const w = pop.offsetWidth, h = pop.offsetHeight;
+  pop.style.left = `${Math.max(8, Math.min(x + 8, window.innerWidth - w - 8))}px`;
+  pop.style.top = `${y + 12 + h > window.innerHeight - 8 ? Math.max(8, y - h - 12) : y + 12}px`;
+}
+function hideInfoPop() { const p = document.getElementById("info-pop"); if (p) p.remove(); }
+document.addEventListener("click", hideInfoPop);
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") hideInfoPop(); });
+window.addEventListener("resize", hideInfoPop);
+
+// ---------- labels in text ----------
+// Text with these marks becomes small labels, so what's mentioned looks like what it is:
+//   **bold**        bold text
+//   [[Send to Device]]  an action: a flat, button-like label (something to click)
+//   {{⌘ O}}         keys: each, split by spaces, drawn as a key cap
+//   ((.hive)) ((SNES)) ((High)) ((↻)) ((/path/to/folder)): a value chip — a file type, a
+//                   system in its colour, a quality, the loop sign, or a folder (a click
+//                   shows it in Finder, its full path on hover).
+const RICH = /\*\*(.+?)\*\*|\[\[(.+?)\]\]|\{\{(.+?)\}\}|\(\((.+?)\)\)/g;
+
+function plainText(text) {
+  return String(text).replace(RICH, (_, b, a, k, v) => b || a || k || (v && /^[/~]/.test(v) ? v : v) || "");
+}
+
+function rich(text) {
+  const f = document.createDocumentFragment();
+  let at = 0;
+  for (const m of String(text).matchAll(RICH)) {
+    if (m.index > at) f.append(text.slice(at, m.index));
+    const [, b, a, k, v] = m;
+    if (b) f.append(el("b", null, b));
+    else if (a) f.append(uiLabel(a));
+    else if (k) f.append(keyCaps(k));
+    else f.append(valueChip(v));
+    at = m.index + m[0].length;
+  }
+  if (at < text.length) f.append(text.slice(at));
+  return f;
+}
+
+function uiLabel(name) { return el("span", "ui-label", name); }
+
+function keyCaps(keys) {
+  const s = el("span", "keys");
+  for (const k of keys.split(/\s+/).filter(Boolean)) s.append(el("kbd", null, k));
+  return s;
+}
+
+function valueChip(v) {
+  if (v === "↻") return el("span", "vchip vchip-loop", "↻");
+  if (/^\./.test(v)) return el("span", "vchip vchip-type", v);
+  if (/^[/~]/.test(v)) return pathChip(v);
+  const sys = Object.keys(SYSTEMS).find((k) => k === v || SYSTEMS[k] === v);
+  if (sys) return el("span", `vchip badge sys-${sys}`, SYSTEMS[sys]);
+  return el("span", "vchip vchip-value", v);
+}
+
+// A folder as a label: its name, the full path on hover. With `pick` (the app's usual
+// way), a click chooses another folder and a right-click offers Show in Finder (and any
+// `more` items); without, a click shows it in Finder. No folder yet: a [Choose…] label.
+function pathChip(path, pick = null, more = []) {
+  const b = el("button", "vchip vchip-path");
+  b.type = "button";
+  b.innerHTML = FOLDER_ICON;
+  b.append(path ? baseName(path) || path : "Choose…");
+  if (!path) b.classList.add("unset");
+  b.title = path ? `${pathText(path)}\n${pick ? "Click to choose another folder; right-click for more" : "Click to show in Finder"}` : "Click to choose a folder";
+  b.addEventListener("click", (e) => { e.stopPropagation(); if (pick) pick(); else if (path) reveal(path); });
+  b.addEventListener("contextmenu", (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const items = [];
+    if (pick) items.push({ label: path ? "Choose another folder…" : "Choose a folder…", action: pick });
+    if (path) items.push({ label: "Show in Finder", action: () => reveal(path) });
+    items.push(...more);
+    showMenu(b, items);
+  });
+  return b;
+}
+
+// Asks for a folder; resolves its path, or null if cancelled.
+async function chooseFolder(title, from) {
+  const d = await T.dialog.open({ directory: true, title, defaultPath: from || undefined });
+  return d || null;
+}
