@@ -140,5 +140,5 @@ fn saturn_packs_need_vorbis() {
     let mut opts = options();
     opts.preset = Preset::Archival;
     let err = Game::open(&cue).unwrap().pack(&dir.join("x.hive"), &opts, &|_| {}, &AtomicBool::new(false)).unwrap_err();
-    assert!(format!("{err:#}").contains("Yabasanshiro"), "{err:#}");
+    assert!(format!("{err:#}").contains("YabaSanshiro"), "{err:#}");
 }

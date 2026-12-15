@@ -11,7 +11,7 @@ emulation-only forks of four libretro cores:
 - **PC Engine CD** games (a CD image alone), played by
   [Beetle PCE Fast Beehive](https://github.com/moroboshi69/beetle-pce-fast-beehive).
 - **Saturn** games (a CD image alone), played by
-  [Yabasanshiro Beehive](https://github.com/moroboshi69/yabasanshiro-beehive).
+  [YabaSanshiro Beehive](https://github.com/moroboshi69/yabasanshiro-beehive).
 
 MSU-1 packs are often 1–2 GB of uncompressed PCM audio. With lossy audio (Ogg Vorbis) a
 `.hive` is usually ~100 MB per game; with lossless audio (FLAC) it's about half the
@@ -57,7 +57,7 @@ The packager and the desktop app work, and the four emulator forks play `.hive` 
 - [x] Sega CD packs (`.chd`): packager, spec ([SPEC.md §10](SPEC.md)), the desktop app, and the same Genesis Plus GX fork
 - [x] PC Engine CD packs (`.chd`): packager, spec ([SPEC.md §11](SPEC.md)), the desktop app, and a Beetle PCE Fast fork that plays them, at [moroboshi69/beetle-pce-fast-beehive](https://github.com/moroboshi69/beetle-pce-fast-beehive) (branch `beehive`)
 - [x] Built-in CHD writer: any disc game (also PlayStation, Saturn and Dreamcast `.gdi`) can become a `.chd`, the same as chdman makes, with no chdman needed
-- [x] Saturn packs (`.cue`, `.iso` or `.chd`): packager, spec ([SPEC.md §13](SPEC.md)), the desktop app, and a Yabasanshiro fork that plays them, at [moroboshi69/yabasanshiro-beehive](https://github.com/moroboshi69/yabasanshiro-beehive) (branch `beehive`)
+- [x] Saturn packs (`.cue`, `.iso` or `.chd`): packager, spec ([SPEC.md §13](SPEC.md)), the desktop app, and a YabaSanshiro fork that plays them, at [moroboshi69/yabasanshiro-beehive](https://github.com/moroboshi69/yabasanshiro-beehive) (branch `beehive`)
 - [x] PSP discs (`.iso`) become a DVD `.chd`, the same as `chdman createdvd` makes, which PPSSPP plays
 - [x] Pictures in packs: box art, title screen and screenshot from libretro-thumbnails, stored inside the `.hive` ([SPEC.md §12](SPEC.md))
 - [x] Desktop app: opens and plays `.chd` files as well as `.hive`, and an Info panel for every game
@@ -163,7 +163,7 @@ sector starts with the Saturn's boot header. It is laid out like a PC Engine CD 
 data track as seekable-zstd 2048-byte user data (with any sector that can't be rebuilt kept
 whole), the CD audio as Ogg Vorbis, and the two seconds of silence before each audio track
 left out (the core gives them back). Sonic R goes from 652 MB of `.bin` files (441 MB as a
-`.chd`) to 68 MB; Panzer Dragoon from 647 MB to 211 MB. The Yabasanshiro Beehive core boots
+`.chd`) to 68 MB; Panzer Dragoon from 647 MB to 211 MB. The YabaSanshiro Beehive core boots
 a pack like the `.chd`, with the same Saturn BIOS, and `.m3u` lists of packs change discs.
 
 ## PSP
@@ -370,4 +370,4 @@ keeps its original licence, which also covers the Beehive changes in it:
 | [snes9x-beehive](https://github.com/moroboshi69/snes9x-beehive) | Snes9x | Snes9x licence: free for non-commercial use |
 | [genesis-plus-gx-beehive](https://github.com/moroboshi69/genesis-plus-gx-beehive) | Genesis Plus GX | Genesis Plus GX licence: free for non-commercial use |
 | [beetle-pce-fast-beehive](https://github.com/moroboshi69/beetle-pce-fast-beehive) | Beetle PCE Fast (Mednafen) | GNU GPL version 2 |
-| [yabasanshiro-beehive](https://github.com/moroboshi69/yabasanshiro-beehive) | Yabasanshiro (libretro/yabause) | GNU GPL version 2 or later |
+| [yabasanshiro-beehive](https://github.com/moroboshi69/yabasanshiro-beehive) | YabaSanshiro (libretro/yabause) | GNU GPL version 2 or later |

@@ -376,7 +376,7 @@ SHA-1) and only then replaces the old file. `beehive verify` checks every pictur
 
 A Saturn game is a CD image alone, usually `Game.cue` with its `.bin` files or `Game.chd`.
 Its pack is laid out exactly as a PC Engine CD's (§11), with `"system": "saturn"`, and is
-played by Yabasanshiro Beehive, which presents the disc as the Saturn core reads its `.chd`:
+played by YabaSanshiro Beehive, which presents the disc as the Saturn core reads its `.chd`:
 frame address (FAD) = LBA + 150, each track's `start` its INDEX 01, the lead-out at
 `disc.end`.
 

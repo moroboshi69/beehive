@@ -10,10 +10,10 @@
 //!   only when every sector can be rebuilt exactly. Audio pregaps that hold sound are kept.
 //!
 //! - Saturn: a CD image alone, laid out as a PC Engine CD's (any track may be data, its
-//!   pregaps stored when they aren't what the reader generates), for Yabasanshiro Beehive.
+//!   pregaps stored when they aren't what the reader generates), for YabaSanshiro Beehive.
 //!
 //! In all of them every CD audio track becomes Ogg Vorbis: neither Genesis Plus GX nor
-//! Beetle PCE Fast decodes FLAC, and Yabasanshiro Beehive reads the same packs.
+//! Beetle PCE Fast decodes FLAC, and YabaSanshiro Beehive reads the same packs.
 
 use crate::audio;
 use crate::cdsector;
@@ -402,7 +402,7 @@ fn write_data_track(game: &DiscGame, track: &disc::CdTrack, file: &Path, trim: b
 /// What the reader gives for sector `lba` in the gap before track `i` when the gap isn't
 /// stored: silence, or an empty Mode 1 sector. Beetle PCE Fast (CDAccess_CHD.c,
 /// Read_Raw_Sector) also gives silence up to 150 sectors before a data track that follows
-/// an audio track; Yabasanshiro Beehive doesn't (SPEC.md §13).
+/// an audio track; YabaSanshiro Beehive doesn't (SPEC.md §13).
 fn generated_gap_sector(system: System, toc: &disc::DiscToc, i: usize, lba: u64) -> [u8; cdsector::RAW] {
     let t = &toc.tracks[i];
     let mut kind = t.kind;
@@ -537,7 +537,7 @@ fn pack_inner(
         let (kind, core) = match system {
             System::Megacd => ("Sega CD", "Genesis Plus GX"),
             System::Pcecd => ("PC Engine CD", "Beetle PCE Fast"),
-            System::Saturn => ("Saturn", "Yabasanshiro"),
+            System::Saturn => ("Saturn", "YabaSanshiro"),
             _ => ("MSU-MD", "Genesis Plus GX"),
         };
         bail!("{kind} packs need Vorbis audio (any quality but lossless): {core} can't play {}", codec.extension());

@@ -352,7 +352,7 @@ fn describe_msu1(id: usize, g: &MsuFolder) -> GameInfo {
 }
 
 /// The quality a game is packed at: Genesis Plus GX and Beetle PCE Fast have no FLAC
-/// decoder, nor does Yabasanshiro Beehive, so for MSU-MD, Sega CD, PC Engine CD and Saturn games
+/// decoder, nor does YabaSanshiro Beehive, so for MSU-MD, Sega CD, PC Engine CD and Saturn games
 /// Lossless means High.
 fn preset_for(game: &Game, preset: Preset) -> Preset {
     match game {
