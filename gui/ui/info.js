@@ -289,7 +289,7 @@ async function infoDialog(path) {
     m.append(inside);
 
     const row = el("div", "modal-actions");
-    const play = el("button", null, "▶ Play");
+    const play = playButton();
     play.disabled = !info.tracks.length;
     play.addEventListener("click", () => { closeModal(); playGame(path); });
     const show = el("button", null, "Show in Finder");

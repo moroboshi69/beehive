@@ -36,7 +36,11 @@ const settings = {
   libraryFolders: saved("libraryFolders", []),
   parallel: saved("parallel", 2), // games compressed at once
   trashOriginals: saved("trashOriginals", false),
-  librarySort: saved("librarySort", "system"),
+  // The list's order: a column ("name", "size"…) and which way (1 up, -1 down; 0: that
+  // column's usual way). "By system" (the old first choice) is now a heading per system.
+  librarySort: saved("librarySort", "system") === "system" ? "name" : saved("librarySort", "name"),
+  librarySortDir: saved("librarySortDir", 0),
+  libraryGroup: saved("libraryGroup", saved("librarySort", "system") === "system"),
   libraryView: saved("libraryView", "list"),
   boxArt: saved("boxArt", true),
   deviceRoot: saved("deviceRoot", null),
@@ -112,8 +116,25 @@ const PLAY_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5l12 
 const MORE_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1.8" fill="currentColor"/><circle cx="12" cy="12" r="1.8" fill="currentColor"/><circle cx="19" cy="12" r="1.8" fill="currentColor"/></svg>';
 const CHEVRON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 
+// One set of drawn icons, so they all match (the old text characters map onto them).
+const X_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7L7 17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>';
+const LOOP_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17 3l3 3-3 3M20 6H9a5 5 0 0 0-5 5v1M7 21l-3-3 3-3M4 18h11a5 5 0 0 0 5-5v-1" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+const STOP_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor"/></svg>';
+const UP_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+const DOWN_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M6 13l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+const PREV_GAME_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+const GLYPHS = { "×": X_ICON, "↻": LOOP_ICON, "↑": UP_ICON, "↓": DOWN_ICON, "‹": PREV_GAME_ICON, "›": CHEVRON, "▸": CHEVRON };
+// A button: ▶ and a word ("Play"), the ▶ drawn.
+function playButton(cls, text = "Play") {
+  const b = el("button", `${cls || ""} with-icon`.trim());
+  b.innerHTML = PLAY_ICON;
+  b.append(text);
+  return b;
+}
+
 function iconButton(label, glyph, onClick) {
   const b = el("button", "icon");
+  if (GLYPHS[glyph]) glyph = GLYPHS[glyph];
   if (glyph.startsWith("<svg")) b.innerHTML = glyph; else b.textContent = glyph;
   b.title = label;
   b.setAttribute("aria-label", label);
@@ -216,7 +237,9 @@ function toast(text, bad = false, ms = 5000, action = null) {
     ms = 0;
     const copy = el("button", "toast-action", "Copy details");
     copy.addEventListener("click", () => { copyText(`Beehive ${document.querySelector(".app-version")?.textContent || ""}: ${plainText(text)}`); copy.textContent = "Copied"; });
-    const close = el("button", "toast-action toast-close", "×");
+    const close = el("button", "toast-action toast-close");
+    close.innerHTML = X_ICON;
+    close.setAttribute("aria-label", "Close");
     close.title = "Close";
     close.setAttribute("aria-label", "Close");
     close.addEventListener("click", () => t.classList.add("hidden"));
@@ -255,6 +278,16 @@ async function reveal(path) {
 // Shows a menu under `anchor`: items are { label, action, disabled, danger } or "-".
 let lastContext = null;
 document.addEventListener("contextmenu", (e) => { lastContext = { x: e.clientX, y: e.clientY, at: Date.now() }; }, true);
+// The web view's own right-click menu (Reload, which restarts the window and loses the
+// queue) is turned off; text boxes and selected text keep theirs (Cut, Copy, Paste).
+document.addEventListener("contextmenu", (e) => {
+  if (e.defaultPrevented) return;
+  const t = e.target;
+  if (t.closest && t.closest("input, textarea, [contenteditable=true]")) return;
+  const picked = window.getSelection && String(window.getSelection());
+  if (picked && picked.trim()) return;
+  e.preventDefault();
+});
 function showMenu(anchor, items) {
   const m = $("menu");
   m.replaceChildren();
@@ -329,7 +362,11 @@ const VIEWS = ["player", "library", "compress", "settings"];
 let currentView = "player";
 const viewHooks = {}; // view → function run when it's shown
 
+// Each page keeps its place (how far it's scrolled) while another is shown.
+const scrollMemory = {};
+const scrollers = (v) => [...$(`view-${v}`).querySelectorAll(".content, .pane, #player-content")];
 function showView(view) {
+  if (currentView && currentView !== view && $(`view-${currentView}`)) scrollMemory[currentView] = scrollers(currentView).map((e) => e.scrollTop);
   currentView = view;
   for (const v of VIEWS) {
     $(`view-${v}`).classList.toggle("hidden", v !== view);
@@ -339,9 +376,13 @@ function showView(view) {
   }
   hideMenu();
   if (viewHooks[view]) viewHooks[view]();
+  const back = scrollMemory[view];
+  if (back) scrollers(view).forEach((e, i) => { if (back[i]) e.scrollTop = back[i]; });
   // The Library's bar of chosen games only lifts the toasts while it shows.
   const bar = $("library-selbar");
   document.body.classList.toggle("has-selbar", view === "library" && !!bar && !bar.classList.contains("hidden"));
+  // The Library's send bar, and the Library tab's progress ring while it's elsewhere.
+  if (typeof renderSendBar === "function") renderSendBar();
 }
 document.querySelectorAll(".tabs button").forEach((b) => b.addEventListener("click", () => showView(b.dataset.view)));
 
@@ -443,7 +484,7 @@ function keyCaps(keys) {
 }
 
 function valueChip(v) {
-  if (v === "↻") return el("span", "vchip vchip-loop", "↻");
+  if (v === "↻") { const c = el("span", "vchip vchip-loop"); c.innerHTML = LOOP_ICON; return c; }
   if (/^\./.test(v)) return el("span", "vchip vchip-type", v);
   if (/^[/~]/.test(v)) return pathChip(v);
   const sys = Object.keys(SYSTEMS).find((k) => k === v || SYSTEMS[k] === v);

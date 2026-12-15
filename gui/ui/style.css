@@ -244,7 +244,7 @@ input[type=search], .text-input {
 
 .tracks { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--line); }
 .track {
-  display: grid; grid-template-columns: 36px 1fr auto 64px; gap: 10px; align-items: center;
+  display: grid; grid-template-columns: 36px 1fr auto 30px; gap: 10px; align-items: center;
   padding: 5px 6px; border-bottom: 1px solid var(--line); border-radius: 6px;
 }
 .track:hover { background: var(--row-hover); }
@@ -711,8 +711,8 @@ body.has-selbar #library-list { padding-bottom: 64px; }
 /* Library: a system's heading hides or shows its games. */
 .lib-group-head { cursor: pointer; user-select: none; border-radius: 6px; }
 .lib-group-head:hover { color: var(--text); }
-.lib-group-chevron { display: inline-block; width: 12px; transition: transform .15s; }
-.lib-group-head.closed .lib-group-chevron { transform: rotate(-90deg); }
+.lib-group-chevron { display: inline-flex; width: 16px; height: 16px; vertical-align: -3px; margin-right: 2px; }
+.lib-group-chevron svg { width: 16px; height: 16px; }
 /* A picture from the Info panel, shown large; a click goes back. */
 .info-pic-big { position: fixed; inset: 0; z-index: 100; cursor: zoom-out; background: rgba(0, 0, 0, .85); display: flex; flex-direction: column; padding: 24px; gap: 12px; }
 .info-pic-big-img { flex: 1; min-height: 0; background: no-repeat center / contain; display: flex; align-items: center; justify-content: center; }
@@ -778,3 +778,118 @@ kbd { display: inline-block; min-width: 1.5em; padding: 0 5px; border-radius: 5p
 .tour-dots { display: flex; gap: 6px; justify-content: center; margin: 6px 0 2px; }
 .tour-dots i { width: 7px; height: 7px; border-radius: 50%; background: color-mix(in srgb, currentColor 25%, transparent); }
 .tour-dots i.on { background: var(--accent, #f6b40f); }
+
+/* ---- Library: the list in a pane, the chosen game's details in another ---- */
+#view-library .wide-content { max-width: 1500px; }
+.lib-panes { display: flex; gap: 14px; align-items: flex-start; }
+.lib-list-card { flex: 1; min-width: 0; padding: 4px 10px 10px; container-type: inline-size; }
+.lib-details { flex: none; width: 290px; position: sticky; top: 0; max-height: calc(100vh - 210px); overflow-y: auto; display: flex; flex-direction: column; gap: 10px; }
+.lib-details h2 { margin: 0; font-size: 16px; }
+@media (max-width: 900px) { .lib-panes { flex-direction: column; align-items: stretch; } .lib-details { width: auto; position: static; max-height: none; } }
+/* Columns: arrow, art, name, system, tracks, music, size, saved, added, ✓, ⋯ */
+.lib-list-card .lib-row, .lib-head { display: grid; gap: 10px; align-items: center; grid-template-columns: 22px 44px minmax(150px, 1fr) 108px 48px 60px 70px 52px 74px 18px 26px; }
+.lib-list-card .lib-row.no-sys, .lib-head.no-sys { grid-template-columns: 22px 44px minmax(150px, 1fr) 48px 60px 70px 52px 74px 18px 26px; }
+@container (max-width: 800px) {
+  .lib-row .c-added, .lib-head .c-added, .lib-row .c-saved, .lib-head .c-saved { display: none; }
+  .lib-list-card .lib-row, .lib-head { grid-template-columns: 22px 44px minmax(140px, 1fr) 108px 48px 60px 70px 18px 26px; }
+  .lib-list-card .lib-row.no-sys, .lib-head.no-sys { grid-template-columns: 22px 44px minmax(140px, 1fr) 48px 60px 70px 18px 26px; }
+}
+@container (max-width: 600px) {
+  .lib-row .c-tracks, .lib-head .c-tracks, .lib-row .c-system, .lib-head .c-system { display: none; }
+  .lib-list-card .lib-row, .lib-list-card .lib-row.no-sys, .lib-head, .lib-head.no-sys { grid-template-columns: 22px 44px minmax(120px, 1fr) 60px 70px 18px 26px; }
+}
+.lib-head { position: sticky; top: -22px; z-index: 2; background: var(--card); padding: 8px 8px 6px; margin: 0 -2px; border-bottom: 1px solid var(--line); }
+.lib-col { all: unset; display: flex; align-items: center; gap: 2px; font-size: 12px; font-weight: 600; color: var(--muted); cursor: pointer; white-space: nowrap; border-radius: 4px; }
+.lib-col:hover, .lib-col.on { color: var(--text); }
+.lib-col:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.lib-col:not(.c-name):not(.c-system) { justify-content: flex-end; }
+.lib-col.c-checked { justify-content: center !important; }
+.sort-arrow { width: 13px; height: 13px; transition: transform .15s; }
+.sort-arrow.down { transform: rotate(180deg); }
+.lib-row .c-system .badge { font-size: 11px; }
+.lib-row .c-saved { font-size: 12px; }
+.lib-row .c-added { font-size: 12px; }
+.lib-row > button.lib-expand { opacity: .65; padding: 2px; width: 22px; height: 22px; }
+.lib-row > button.lib-expand:hover { opacity: 1; }
+.lib-row > button.lib-expand:disabled { visibility: hidden; }
+.lib-expand svg { width: 15px; height: 15px; }
+.lib-list-card .lib-tracks { padding-left: 86px; }
+.lib-row .game-name, .card-name, .detail-title { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.lib-row .game-name > span:last-child, .card-name > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The game playing now: a speaker by its name. */
+button.icon.now-mark { display: none; flex: none; width: 20px; height: 20px; padding: 1px; color: var(--accent-strong); border: 0; background: none; }
+.now-mark svg { width: 16px; height: 16px; }
+.now-playing button.icon.now-mark { display: inline-flex; }
+.lib-row.now-playing .game-name { color: var(--accent-strong); }
+/* The details pane */
+.detail-art { position: relative; width: 100%; aspect-ratio: 4 / 3; border-radius: 10px; overflow: hidden; padding: 0; display: block; background-size: contain; background-repeat: no-repeat; background-position: center; }
+.detail-art.has-art { background-color: rgba(0,0,0,.2); }
+.detail-art.has-art .card-stand { display: none; }
+.detail-lines { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; margin: 0; font-size: 13px; }
+.detail-lines dt { color: var(--muted); }
+.detail-lines dd { margin: 0; text-align: right; overflow-wrap: anywhere; }
+.detail-actions { flex-wrap: wrap; }
+.detail-tracks { list-style: none; margin: 0; padding: 0; font-size: 13px; }
+.detail-names { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+.detail-systems { display: flex; flex-direction: column; gap: 2px; }
+.detail-system { all: unset; display: grid; grid-template-columns: 1fr auto 70px; gap: 8px; align-items: center; padding: 4px 6px; border-radius: 6px; cursor: pointer; font-size: 13px; }
+.detail-system:hover { background: var(--row-hover); }
+.detail-system:focus-visible { outline: 2px solid var(--accent); }
+.detail-system .num { text-align: right; }
+.lib-details .section-title { margin: 4px 0 0; }
+button.toggle[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent-strong); border-color: var(--accent); }
+
+/* ---- Player: chosen tracks, dragging to reorder ---- */
+.tracks { position: relative; }
+.track { -webkit-user-select: none; user-select: none; }
+.track.chosen { background: color-mix(in srgb, var(--accent) 16%, transparent); }
+.track.chosen.playing { background: color-mix(in srgb, var(--accent) 26%, transparent); }
+.tracks.editable .track { cursor: grab; }
+.tracks.dragging, .tracks.dragging .track { cursor: grabbing; }
+.drop-line { position: absolute; left: 8px; right: 8px; height: 3px; border-radius: 2px; background: var(--accent); pointer-events: none; box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 30%, transparent); }
+.loop-mark { display: inline-flex; vertical-align: -2px; color: var(--muted); }
+.loop-mark svg { width: 13px; height: 13px; }
+.vchip-loop svg { width: 12px; height: 12px; vertical-align: -2px; }
+#player-search { width: 100%; box-sizing: border-box; margin-top: 4px; }
+.search-games { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+.search-game { display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; font-size: 13px; }
+/* Buttons with a drawn ▶ or ■ before their word. */
+button.with-icon { display: inline-flex; align-items: center; gap: 6px; }
+button.with-icon > svg { width: 12px; height: 12px; flex: none; }
+button.icon > svg { pointer-events: none; }
+.toast-close svg { width: 14px; height: 14px; }
+/* Compress: the whole row opens its details. */
+.game.openable { cursor: pointer; }
+.game.openable .game-details { cursor: auto; }
+
+/* ---- Keyboard focus: a clear outline on whatever Tab or the arrow keys reached ---- */
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.track:focus-visible, .lib-row:focus-visible, .lib-card:focus-visible, .lib-track:focus-visible, .side-item:focus-visible, .game:focus-visible, .lib-group-head:focus-visible {
+  outline: 2px solid var(--accent); outline-offset: -2px;
+}
+.menu-item:focus-visible { outline: none; }
+
+/* ---- Send to Device in the background: the Library's status bar ---- */
+#view-library { flex-direction: column; }
+#view-library > .content { flex: 1; min-height: 0; }
+.send-bar.hidden { display: none; }
+.send-bar .footer-info { flex: 1; min-width: 0; }
+#send-text { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+body.has-sendbar .sel-bar { bottom: 176px; }
+body.has-sendbar .toast { bottom: 176px; }
+body.has-sendbar.has-selbar .toast { bottom: 236px; }
+/* The Library tab: a small ring that fills as games are sent. */
+.tab-progress { display: inline-block; width: 12px; height: 12px; margin-left: 6px; vertical-align: -1px; border-radius: 50%;
+  background: conic-gradient(var(--accent) calc(var(--p, 0) * 1%), color-mix(in srgb, currentColor 22%, transparent) 0); }
+.tab-progress.hidden { display: none; }
+/* Send to Device: a line for each system; its arrow shows its games. */
+.send-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-top: 6px; }
+.send-list { max-height: 300px; }
+.send-group + .send-group { border-top: 1px solid var(--line); }
+.send-sys { display: flex; align-items: center; gap: 6px; padding: 6px 4px; cursor: pointer; border-radius: 6px; }
+.send-sys:hover { background: var(--row-hover); }
+.send-sys .expander { width: 24px; height: 24px; padding: 3px; }
+.send-sys .expander svg { width: 16px; height: 16px; }
+.send-sys-label { display: flex; align-items: center; gap: 8px; cursor: pointer; }
+.send-games { padding: 0 4px 6px 34px; display: flex; flex-direction: column; gap: 2px; }
+.send-games.hidden { display: none; }

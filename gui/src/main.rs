@@ -1724,7 +1724,21 @@ async fn send_to_device(
 ) -> Result<SendSummary, String> {
     let cancel = app.state::<AppState>().send_cancel.clone();
     cancel.store(false, Ordering::Relaxed);
-    tauri::async_runtime::spawn_blocking(move || {
+    // Every quarter second, how many bytes have been copied ("send-bytes"), so the bar
+    // moves within a big game too.
+    device::COPIED.store(0, Ordering::Relaxed);
+    let done = Arc::new(AtomicBool::new(false));
+    {
+        let (app, done) = (app.clone(), done.clone());
+        std::thread::spawn(move || {
+            while !done.load(Ordering::Relaxed) {
+                let _ = app.emit("send-bytes", device::COPIED.load(Ordering::Relaxed));
+                std::thread::sleep(std::time::Duration::from_millis(250));
+            }
+        });
+    }
+    let finished = done.clone();
+    let r = tauri::async_runtime::spawn_blocking(move || {
         let mut sum = SendSummary {
             copied: 0,
             already_there: 0,
@@ -1772,7 +1786,9 @@ async fn send_to_device(
         sum
     })
     .await
-    .map_err(|e| e.to_string())
+    .map_err(|e| e.to_string());
+    finished.store(true, Ordering::Relaxed);
+    r
 }
 
 #[tauri::command]

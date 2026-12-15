@@ -124,6 +124,9 @@ fn copy_whole(from: &Path, to: &Path, cancel: &AtomicBool) -> Result<()> {
     r.with_context(|| format!("can't copy to {}", to.display()))
 }
 
+/// Bytes copied by `copy` so far (for Send to Device's progress); reset before a send.
+pub static COPIED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 fn copy(from: &Path, to: &Path, cancel: &AtomicBool) -> Result<()> {
     use std::io::{Read, Write};
     let mut r = std::fs::File::open(from)?;
@@ -138,6 +141,7 @@ fn copy(from: &Path, to: &Path, cancel: &AtomicBool) -> Result<()> {
             break;
         }
         w.write_all(&buf[..n])?;
+        COPIED.fetch_add(n as u64, Ordering::Relaxed);
     }
     w.into_inner().map_err(|e| e.into_error())?.sync_all()?;
     Ok(())

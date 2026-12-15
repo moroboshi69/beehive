@@ -53,19 +53,79 @@ async function addLibraryFolder() {
 
 // ---------- order ----------
 
+const savedFrac = (e) => (e.originalBytes > e.bytes ? 1 - e.bytes / e.originalBytes : 0);
+// Damaged first, then not checked yet, then fine.
+const checkRank = (e) => { const c = checkState(e); return c ? (c.ok ? 2 : 0) : 1; };
+const bySystem = (a, b) => SYSTEM_ORDER.indexOf(a.system) - SYSTEM_ORDER.indexOf(b.system);
+// Each column's order and its usual way (dir): names A–Z, numbers biggest first.
 const SORTS = {
-  system: { label: "System", cmp: (a, b) => SYSTEM_ORDER.indexOf(a.system) - SYSTEM_ORDER.indexOf(b.system) || byTitle(a, b) },
-  name: { label: "Name", cmp: (a, b) => byTitle(a, b) },
-  size: { label: "Size", cmp: (a, b) => b.bytes - a.bytes || byTitle(a, b) },
-  saved: { label: "Space saved", cmp: (a, b) => (b.originalBytes - b.bytes) - (a.originalBytes - a.bytes) || byTitle(a, b) },
-  added: { label: "Newest", cmp: (a, b) => b.modified - a.modified || byTitle(a, b) },
+  name: { label: "Name", dir: 1, cmp: (a, b) => byTitle(a, b) },
+  system: { label: "System", dir: 1, cmp: bySystem },
+  tracks: { label: "Tracks", dir: -1, cmp: (a, b) => (a.tracks || 0) - (b.tracks || 0) },
+  music: { label: "Music", dir: -1, cmp: (a, b) => (a.seconds || 0) - (b.seconds || 0) },
+  size: { label: "Size", dir: -1, cmp: (a, b) => a.bytes - b.bytes },
+  saved: { label: "Saved", dir: -1, cmp: (a, b) => savedFrac(a) - savedFrac(b) },
+  added: { label: "Added", dir: -1, cmp: (a, b) => a.modified - b.modified },
+  checked: { label: "Checked", dir: 1, cmp: (a, b) => checkRank(a) - checkRank(b) },
 };
 function byTitle(a, b) { return a.title.localeCompare(b.title, undefined, { sensitivity: "base", numeric: true }); }
+const sortKey = () => (SORTS[settings.librarySort] ? settings.librarySort : "name");
+const sortDir = () => settings.librarySortDir || SORTS[sortKey()].dir;
+
+// A click on a column's heading sorts by it; another click turns the order round.
+function sortBy(key) {
+  if (sortKey() === key) saveSetting("librarySortDir", -sortDir());
+  else { saveSetting("librarySort", key); saveSetting("librarySortDir", 0); }
+  renderLibrary();
+}
 
 // The Library's games in the order it shows them: what Previous/Next game steps through.
 function libraryOrder() {
-  const s = SORTS[settings.librarySort] || SORTS.system;
-  return (library.entries || []).slice().sort(s.cmp);
+  const s = SORTS[sortKey()], dir = sortDir();
+  const group = settings.libraryGroup ? bySystem : () => 0;
+  return (library.entries || []).slice().sort((a, b) => group(a, b) || dir * s.cmp(a, b) || byTitle(a, b));
+}
+
+// The list's column headings (list view), lined up with its rows.
+const COLUMNS = [["name", "Name"], ["system", "System"], ["tracks", "Tracks"], ["music", "Music"], ["size", "Size"], ["saved", "Saved"], ["added", "Added"], ["checked", "✓"]];
+function libHead(showSystem) {
+  const h = el("div", `lib-head${showSystem ? "" : " no-sys"}`);
+  h.setAttribute("role", "row");
+  h.append(el("span"), el("span"));
+  for (const [key, label] of COLUMNS) {
+    if (key === "system" && !showSystem) continue;
+    const b = el("button", `lib-col c-${key}${sortKey() === key ? " on" : ""}`);
+    b.append(el("span", null, label));
+    if (sortKey() === key) b.insertAdjacentHTML("beforeend", `<svg class="sort-arrow${sortDir() < 0 ? " down" : ""}" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 14l5-5 5 5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>`);
+    b.title = key === "checked" ? "Sort by whether each file checks out" : `Sort by ${SORTS[key].label.toLowerCase()}`;
+    b.setAttribute("aria-sort", sortKey() !== key ? "none" : sortDir() > 0 ? "ascending" : "descending");
+    b.addEventListener("click", () => sortBy(key));
+    h.append(b);
+  }
+  h.append(el("span"));
+  return h;
+}
+
+const shortDate = (secs) => (secs ? new Date(secs * 1000).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "2-digit" }) : "");
+
+// A speaker on the game whose music is playing; a click shows it in the Music Player.
+const SPEAKER_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9h4l5-4v14l-5-4H4z" fill="currentColor"/><path d="M16 9a4 4 0 0 1 0 6M18.5 6.5a7.5 7.5 0 0 1 0 11" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>';
+function playingPath() {
+  const it = player.current && player.current();
+  return it ? it.hive : null;
+}
+function isPlayingGame(g) {
+  const p = playingPath();
+  return !!p && (p === g.path || (g.discs || []).includes(p));
+}
+function nowPlayingMark(g) {
+  const b = el("button", "icon now-mark");
+  b.innerHTML = SPEAKER_ICON;
+  b.title = "Playing now: show it in the Music Player";
+  b.setAttribute("aria-label", b.title);
+  b.tabIndex = -1;
+  b.addEventListener("click", (e) => { e.stopPropagation(); showView("player"); openHiveInPlayer(playingPath()); });
+  return b;
 }
 
 // ---------- dragging out ----------
@@ -270,7 +330,9 @@ function renderLibrary() {
   add.title = nf ? `The Library lists games from: ${settings.libraryFolders.map(pathText).join(", ")}\nClick to add or remove folders` : "Add a folder of .hive and .chd files";
   add.classList.toggle("primary", !nf);
   $("library-folders").classList.add("hidden");
-  $("library-sort").value = settings.librarySort;
+  $("library-sort").value = sortKey();
+  $("library-sort").classList.toggle("hidden", settings.libraryView !== "grid");
+  $("library-group").setAttribute("aria-pressed", String(!!settings.libraryGroup));
   $("library-as-list").setAttribute("aria-pressed", String(settings.libraryView !== "grid"));
   $("library-as-grid").setAttribute("aria-pressed", String(settings.libraryView === "grid"));
   const list = $("library-list");
@@ -298,6 +360,7 @@ function renderLibrary() {
     b.addEventListener("click", addLibraryFolder);
     empty.append(b);
     list.append(empty);
+    renderLibDetails();
     return;
   }
   if (entries.length && !shown.length) {
@@ -317,9 +380,11 @@ function renderLibrary() {
     list.append(none);
   }
   // By system: a heading per system. Any other order: one list.
-  const groups = settings.librarySort === "system"
-    ? SYSTEM_ORDER.map((sys) => [sys, shown.filter((e) => e.system === sys)]).filter(([, g]) => g.length)
-    : [[null, shown]];
+  const order = libraryOrder().filter((e) => shown.includes(e));
+  const groups = settings.libraryGroup
+    ? SYSTEM_ORDER.map((sys) => [sys, order.filter((e) => e.system === sys)]).filter(([, g]) => g.length)
+    : [[null, order]];
+  if (order.length && settings.libraryView !== "grid") list.append(libHead(!settings.libraryGroup));
   for (const [sys, games] of groups) {
     if (!games.length) continue;
     const group = el("section", "lib-group");
@@ -330,7 +395,9 @@ function renderLibrary() {
       h.setAttribute("role", "button");
       h.setAttribute("aria-expanded", String(!closed));
       h.title = closed ? "Show these games" : "Hide these games";
-      h.append(el("span", "lib-group-chevron", "▾"), systemBadge(sys), ` ${plural(games.length, "game")}`);
+      const chev = el("span", `lib-group-chevron expander${closed ? "" : " open"}`);
+      chev.innerHTML = CHEVRON;
+      h.append(chev, systemBadge(sys), ` ${plural(games.length, "game")}`);
       const flip = () => {
         if (libClosed.has(sys)) libClosed.delete(sys); else libClosed.add(sys);
         save("libraryClosed", [...libClosed]);
@@ -349,6 +416,128 @@ function renderLibrary() {
     }
     group.append(ul);
     list.append(group);
+  }
+  renderLibDetails();
+}
+
+// ---------- the details pane ----------
+
+// Beside the list: the chosen game (box art, what's in it, its tracks), or what's chosen,
+// or with nothing chosen the library as a whole.
+function renderLibDetails() {
+  const box = $("library-details");
+  if (!box) return;
+  box.replaceChildren();
+  const entries = library.entries || [];
+  const chosen = selectedEntries();
+  if (chosen.length === 1) return gameDetails(box, chosen[0]);
+  if (chosen.length > 1) {
+    box.append(el("h2", null, `${plural(chosen.length, "game")} chosen`));
+    box.append(detailLines([
+      ["Size", bytes(chosen.reduce((s, e) => s + e.bytes, 0))],
+      ["Music", duration(chosen.reduce((s, e) => s + (e.seconds || 0), 0))],
+      ["Tracks", String(chosen.reduce((s, e) => s + (e.tracks || 0), 0))],
+    ]));
+    const ul = el("ul", "detail-names");
+    for (const e of chosen.slice(0, 12)) { const li = el("li"); li.append(systemBadge(e.system), " ", e.title); ul.append(li); }
+    if (chosen.length > 12) ul.append(el("li", "muted", `and ${chosen.length - 12} more`));
+    box.append(ul);
+    return;
+  }
+  box.append(el("h2", null, "Your library"));
+  if (!entries.length) { box.append(el("p", "muted small", "Click a game to see it here.")); return; }
+  const total = entries.reduce((s, e) => s + e.bytes, 0);
+  const original = entries.reduce((s, e) => s + (e.originalBytes || e.bytes), 0);
+  box.append(detailLines([
+    ["Games", String(entries.length)],
+    ["Size", bytes(total)],
+    ...(original > total ? [["Saved", `${bytes(original - total)} (${saving(original, total)})`]] : []),
+    ["Music", duration(entries.reduce((s, e) => s + (e.seconds || 0), 0))],
+  ]));
+  const per = el("div", "detail-systems");
+  for (const sys of SYSTEM_ORDER) {
+    const games = entries.filter((e) => e.system === sys);
+    if (!games.length) continue;
+    const row = el("button", "detail-system");
+    row.title = `Show only the ${SYSTEMS[sys]} games`;
+    row.append(systemBadge(sys), el("span", "num", plural(games.length, "game")), el("span", "num muted", bytes(games.reduce((s, e) => s + e.bytes, 0))));
+    row.addEventListener("click", () => { $("library-filter").value = SYSTEMS[sys]; $("library-filter").dispatchEvent(new Event("input")); });
+    per.append(row);
+  }
+  box.append(per);
+  const bad = entries.filter((e) => checkRank(e) === 0).length, unchecked = entries.filter((e) => checkRank(e) === 1).length;
+  if (bad || unchecked) box.append(el("p", `small ${bad ? "bad" : "muted"}`, [bad ? plural(bad, "damaged file") : "", unchecked ? `${unchecked} not checked yet` : ""].filter(Boolean).join(" · ")));
+  box.append(el("p", "muted small", "Click a game to see it here."));
+}
+
+function detailLines(rows) {
+  const dl = el("dl", "detail-lines");
+  for (const [k, v] of rows) dl.append(el("dt", null, k), el("dd", null, v));
+  return dl;
+}
+
+function gameDetails(box, g) {
+  const art = el("div", `detail-art art sys-${g.system}`);
+  const stand = el("div", "card-stand");
+  stand.append(systemBadge(g.system), el("div", "card-stand-name", g.title));
+  art.append(stand);
+  lazyArt(art, g.system, g.title, g.path, embeddedArt(g));
+  box.append(art);
+  const h = el("h2", "detail-title");
+  h.append(nowPlayingMark(g), el("span", null, g.title));
+  if (isPlayingGame(g)) box.classList.add("now-playing"); else box.classList.remove("now-playing");
+  box.append(h);
+  const c = checkState(g);
+  box.append(detailLines([
+    ["System", SYSTEMS[g.system] || g.system],
+    ...(g.discs && g.discs.length ? [["Discs", String(g.discs.length)]] : []),
+    ["Size", bytes(g.bytes)],
+    ...(g.originalBytes > g.bytes ? [["Saved", `${bytes(g.originalBytes - g.bytes)} (${saving(g.originalBytes, g.bytes)})`]] : []),
+    ["Music", g.tracks ? `${plural(g.tracks, "track")} · ${duration(g.seconds)}` : "none"],
+    ["Added", shortDate(g.modified)],
+    ["Checked", c ? (c.ok ? "✓ Every file checks out" : `✗ ${c.message}`) : "Not yet"],
+  ]));
+  const acts = el("div", "row gap detail-actions");
+  const playB = playButton("primary small");
+  playB.disabled = !g.tracks;
+  playB.addEventListener("click", () => playGame(g.path));
+  const send = el("button", "small", "Send to Device…");
+  send.disabled = !isHiveGame(g);
+  send.addEventListener("click", () => sendDialog([g]));
+  const more = iconButton("More", MORE_ICON, () => rowMenu(more, g));
+  acts.append(playB, send, more);
+  box.append(acts);
+  box.append(pathChip(g.path));
+  if (!g.tracks) return;
+  const tracks = el("ol", "detail-tracks");
+  box.append(el("h3", "section-title", "Tracks"), tracks);
+  const fill = (infos) => {
+    const items = infos.flatMap((info) => info.tracks.map((t) => trackItem(info, t)));
+    items.forEach((it, i) => {
+      const row = el("li", "lib-track");
+      row.tabIndex = 0;
+      row.dataset.hive = it.hive;
+      row.dataset.number = String(it.number);
+      if (sameTrack(player.current(), it)) row.classList.add("playing");
+      row.title = "Play from this track (right-click: add to a playlist)";
+      row.append(el("span", "num muted", String(i + 1)), el("span", "lib-track-name", trackName(it)), el("span", "num muted", duration(it.seconds)));
+      const go = () => { play(items, i, { kind: "hive", path: it.hive }); markPlayingTracks(it); };
+      row.addEventListener("click", go);
+      row.addEventListener("keydown", (e) => { if (e.key === "Enter") go(); });
+      row.addEventListener("contextmenu", (e) => { e.preventDefault(); playlistMenu(row, [it]); });
+      tracks.append(row);
+    });
+  };
+  const files = g.discs && g.discs.length ? g.discs : [g.path];
+  const have = files.map((f) => lib.hives.get(f));
+  if (have.every(Boolean)) fill(have);
+  else {
+    tracks.append(el("li", "muted small", "Opening…"));
+    Promise.all(files.map((f) => hiveInfo(f))).then((infos) => {
+      if (!tracks.isConnected) return;
+      tracks.replaceChildren();
+      if (infos.every(Boolean)) fill(infos);
+    });
   }
 }
 
@@ -430,7 +619,8 @@ async function trashChosen(list) {
 }
 
 // Games whose music tracks are shown under their row (list view).
-const libOpen = new Set();
+// Kept between runs, like the Library's place in the list.
+const libOpen = new Set(saved("libraryOpen", []));
 
 // Opens a game's .hive or .chd for its track list, once; null (with a message) if it can't.
 async function hiveInfo(path) {
@@ -451,6 +641,7 @@ async function toggleTracks(g) {
     if (!(await hiveInfo(g.path))) return;
     libOpen.add(g.path);
   }
+  save("libraryOpen", [...libOpen]);
   renderLibrary();
 }
 
@@ -482,7 +673,11 @@ function libTracks(g) {
 // Highlights the track playing (or about to) in the Library's open games, at once: the
 // rest of the page needn't be drawn again for it.
 function markPlayingTracks(it = player.current()) {
-  for (const r of document.querySelectorAll("#library-list .lib-track")) {
+  for (const r of document.querySelectorAll("#library-list [data-path]")) {
+    const g = (library.entries || []).find((e) => e.path === r.dataset.path);
+    r.classList.toggle("now-playing", !!g && !!it && (it.hive === g.path || (g.discs || []).includes(it.hive)));
+  }
+  for (const r of document.querySelectorAll("#library-list .lib-track, #library-details .lib-track")) {
     r.classList.toggle("playing", !!it && r.dataset.hive === it.hive && r.dataset.number === String(it.number));
   }
 }
@@ -517,7 +712,7 @@ async function addGameToPlaylist(anchor, g) {
 }
 
 function libRow(g, showSystem) {
-  const li = el("li", libSel.has(g.path) ? "lib-row selected" : "lib-row");
+  const li = el("li", `lib-row${showSystem ? "" : " no-sys"}${libSel.has(g.path) ? " selected" : ""}${isPlayingGame(g) ? " now-playing" : ""}`);
   li.dataset.path = g.path;
   li.setAttribute("aria-selected", String(libSel.has(g.path)));
   li.tabIndex = 0;
@@ -529,22 +724,32 @@ function libRow(g, showSystem) {
   thumb.setAttribute("aria-label", `Play ${g.title}'s music in the Music Player`);
   lazyArt(thumb, g.system, g.title, g.path, embeddedArt(g));
   const name = el("div", "lib-name");
-  name.append(el("div", "game-name", g.title), el("div", "game-sub", [showSystem ? SYSTEMS[g.system] : "", discCount(g), g.path].filter(Boolean).join(" · ")));
-  const music = el("div", "muted num", g.tracks ? `${plural(g.tracks, "track")} · ${duration(g.seconds)}` : "no music");
-  const size = el("div", "num lib-size");
-  size.append(el("div", null, bytes(g.bytes)));
-  if (g.originalBytes > g.bytes) size.append(el("div", "saving small", saving(g.originalBytes, g.bytes)));
+  const title = el("div", "game-name");
+  title.append(nowPlayingMark(g), el("span", null, g.title));
+  name.append(title, el("div", "game-sub", [discCount(g), g.path].filter(Boolean).join(" · ")));
+  const cells = [name];
+  if (showSystem) { const sc = el("div", "c-system"); sc.append(systemBadge(g.system)); cells.push(sc); }
+  cells.push(el("div", "num muted c-tracks", g.tracks ? String(g.tracks) : "—"));
+  cells.push(el("div", "num muted c-music", g.tracks ? duration(g.seconds) : "—"));
+  cells.push(el("div", "num c-size", bytes(g.bytes)));
+  const sv = el("div", "num saving c-saved", g.originalBytes > g.bytes ? `${Math.round(savedFrac(g) * 100)}%` : "");
+  sv.title = g.originalBytes > g.bytes ? `${bytes(g.originalBytes - g.bytes)} saved: ${saving(g.originalBytes, g.bytes)} than uncompressed` : "";
+  cells.push(sv);
+  cells.push(el("div", "num muted c-added", shortDate(g.modified)));
   const c = checkState(g);
-  const check = el("div", `lib-check ${c ? (c.ok ? "ok" : "bad") : ""}`, c ? (c.ok ? "✓" : "✗") : "");
+  const check = el("div", `lib-check c-checked ${c ? (c.ok ? "ok" : "bad") : ""}`, c ? (c.ok ? "✓" : "✗") : "");
   check.title = c ? (c.ok ? "Every file checks out" : `Damaged: ${c.message}`) : "Not checked yet";
+  cells.push(check);
   const more = iconButton("More", MORE_ICON, (e) => { if (e) e.stopPropagation(); rowMenu(more, g); });
   more.tabIndex = -1;
   const shown = libOpen.has(g.path);
-  const expand = iconButton(shown ? "Hide the tracks" : "Show the tracks", shown ? "▾" : "▸", (e) => { if (e) e.stopPropagation(); toggleTracks(g); });
-  expand.classList.add("lib-expand");
+  const expand = iconButton(shown ? "Hide the tracks" : "Show the tracks", CHEVRON, (e) => { if (e) e.stopPropagation(); toggleTracks(g); });
+  expand.classList.add("lib-expand", "expander");
+  if (shown) expand.classList.add("open");
+  expand.setAttribute("aria-expanded", String(shown));
   expand.tabIndex = -1;
   expand.disabled = !g.tracks;
-  li.append(expand, thumb, name, music, size, check, more);
+  li.append(expand, thumb, ...cells, more);
   const open = () => openHiveInPlayer(g.path);
   li.addEventListener("click", (e) => {
     if (e.target.closest("button")) return;
@@ -600,7 +805,9 @@ function libCard(g) {
     cover.append(mark);
   }
   cover.append(play, more);
-  const name = el("div", "card-name", g.title);
+  if (isPlayingGame(g)) li.classList.add("now-playing");
+  const name = el("div", "card-name");
+  name.append(nowPlayingMark(g), el("span", null, g.title));
   const sub = el("div", "card-sub");
   sub.append(bytes(g.bytes));
   if (g.originalBytes > g.bytes) sub.append(" · ", el("span", "saving", saving(g.originalBytes, g.bytes)));
@@ -1015,12 +1222,11 @@ function sendDialog(games) {
   let root = settings.deviceRoot;
   let withArt = settings.deviceArt;
   const ticked = new Set(games.map((g) => g.path));
-  let sending = false;
-  let waitingCard = false;
+  let preparing = false;
   openModal((m) => {
     m.classList.add("wide-modal");
     m.append(el("h2", null, games.length === 1 ? `Send ${games[0].title} to a device` : "Send to Device"));
-    m.append(el("p", "muted", "Copies .hive files into each system's folder on your handheld or its SD card. Games already there are skipped."));
+    m.append(el("p", "muted", "Copies .hive files into each system's folder on your handheld or its SD card. Games already there are skipped. The copying goes on in the background: keep using Beehive meanwhile."));
     const where = el("div", "path-row");
     const pickRoot = async () => {
       const d = await chooseFolder("The device's roms folder", root);
@@ -1045,22 +1251,6 @@ function sendDialog(games) {
         : root ? "A card Beehive doesn't know yet: Find folders… remembers its folders." : "";
     };
     connectedRoot().then((r) => { if (r && r !== root) { root = r; where.replaceChildren(pathChip(root, pickRoot)); where.append(find); refresh(); } showCard(); });
-    // Only the games not on the card yet.
-    if (games.length > 1) {
-      const fresh = el("button", "link small", "Untick the games already on the card");
-      fresh.addEventListener("click", async () => {
-        if (!root) return;
-        const f = await foldersFor(root);
-        const items = games.map((g) => ({ path: g.path, title: g.title, system: g.system, art: null }));
-        const st = await invoke("device_compare", { items, root, folders: f.folders }).catch(() => null);
-        if (!st) return;
-        games.forEach((g, i) => { if (st[i] === "same") ticked.delete(g.path); });
-        for (const t of m.querySelectorAll(".send-list input[type=checkbox]")) t.checked = ticked.has(t.dataset.path);
-        refresh();
-        toast(`${st.filter((x) => x === "same").length} already there, ${st.filter((x) => x !== "same").length} to send`, false, 3000);
-      });
-      m.append(fresh);
-    }
     const artRow = el("label", "check-line");
     const art = el("input");
     art.type = "checkbox";
@@ -1069,61 +1259,103 @@ function sendDialog(games) {
     art.addEventListener("change", () => { withArt = art.checked; saveSetting("deviceArt", withArt); });
     artRow.append(art, " Copy box art into images/ and add the games to gamelist.xml");
     m.append(artRow);
+
+    // Several games: a line for each system, closed; its arrow shows its games.
+    const groups = [];
     if (games.length > 1) {
+      const head = el("div", "send-head");
+      head.append(el("span", "dest-label", "Games"));
+      const fresh = el("button", "link small", "Untick the games already on the card");
+      fresh.addEventListener("click", async () => {
+        if (!root) return;
+        const f = await foldersFor(root);
+        const items = games.map((g) => ({ path: g.path, title: g.title, system: g.system, art: null }));
+        const st = await invoke("device_compare", { items, root, folders: f.folders }).catch(() => null);
+        if (!st) return;
+        games.forEach((g, i) => { if (st[i] === "same") ticked.delete(g.path); });
+        syncTicks();
+        toast(`${st.filter((x) => x === "same").length} already there, ${st.filter((x) => x !== "same").length} to send`, false, 3000);
+      });
+      head.append(fresh);
+      m.append(head);
       const box = el("div", "summary-scroll send-list");
-      for (const g of games) {
-        const l = el("label", "check-line");
-        const t = el("input");
-        t.type = "checkbox";
-        t.checked = true;
-        t.dataset.path = g.path;
-        t.addEventListener("change", () => { if (t.checked) ticked.add(g.path); else ticked.delete(g.path); refresh(); });
-        l.append(t, ` ${g.title}`, el("span", "muted small", ` · ${SYSTEMS[g.system] || ""} · ${bytes(g.bytes)}`));
-        box.append(l);
+      for (const sys of SYSTEM_ORDER) {
+        const mine = games.filter((g) => g.system === sys);
+        if (!mine.length) continue;
+        const grp = el("div", "send-group");
+        const line = el("div", "send-sys");
+        const exp = el("button", "icon expander");
+        exp.innerHTML = CHEVRON;
+        exp.title = `Show the ${SYSTEMS[sys]} games`;
+        exp.setAttribute("aria-expanded", "false");
+        const all = el("input");
+        all.type = "checkbox";
+        all.setAttribute("aria-label", `Send every ${SYSTEMS[sys]} game`);
+        const count = el("span", "muted small");
+        const label = el("label", "send-sys-label");
+        label.append(all, systemBadge(sys), count);
+        line.append(exp, label);
+        const list = el("div", "send-games hidden");
+        for (const g of mine) {
+          const l = el("label", "check-line");
+          const t = el("input");
+          t.type = "checkbox";
+          t.dataset.path = g.path;
+          t.addEventListener("change", () => { if (t.checked) ticked.add(g.path); else ticked.delete(g.path); syncTicks(); });
+          l.append(t, ` ${g.title}`, el("span", "muted small", ` · ${bytes(g.bytes)}`));
+          list.append(l);
+        }
+        const flip = () => {
+          const open = list.classList.toggle("hidden") === false;
+          exp.classList.toggle("open", open);
+          exp.setAttribute("aria-expanded", String(open));
+          exp.title = open ? `Hide the ${SYSTEMS[sys]} games` : `Show the ${SYSTEMS[sys]} games`;
+        };
+        exp.addEventListener("click", flip);
+        line.addEventListener("click", (e) => { if (!e.target.closest("label, button")) flip(); });
+        all.addEventListener("change", () => { for (const g of mine) { if (all.checked) ticked.add(g.path); else ticked.delete(g.path); } syncTicks(); });
+        grp.append(line, list);
+        box.append(grp);
+        groups.push({ games: mine, all, count, list });
       }
       m.append(box);
     }
-    const bar = el("div", "meter hidden");
-    const fill = el("div", "meter-fill");
-    bar.append(fill);
+    // Every checkbox and each system's line as `ticked` says.
+    const syncTicks = () => {
+      for (const t of m.querySelectorAll(".send-games input[type=checkbox]")) t.checked = ticked.has(t.dataset.path);
+      for (const g of groups) {
+        const on = g.games.filter((x) => ticked.has(x.path));
+        g.all.checked = on.length === g.games.length;
+        g.all.indeterminate = on.length > 0 && on.length < g.games.length;
+        g.count.textContent = `${on.length === g.games.length ? plural(g.games.length, "game") : `${on.length} of ${plural(g.games.length, "game")}`} · ${bytes(on.reduce((s, x) => s + x.bytes, 0))}`;
+      }
+      refresh();
+    };
     const status = el("p", "muted small");
-    m.append(bar, status);
+    m.append(status);
     const row = el("div", "modal-actions");
-    const cancel = el("button", null, "Close");
+    const cancel = el("button", null, "Cancel");
     const go = el("button", "primary", "Send");
     const refresh = () => {
       const list = games.filter((g) => ticked.has(g.path));
       const size = list.reduce((s, g) => s + g.bytes, 0);
-      go.disabled = sending || waitingCard || !root || !list.length;
-      go.textContent = waitingCard ? "Waiting for the card…" : list.length ? `Send ${plural(list.length, "game")} (${bytes(size)})` : "Send";
+      go.disabled = preparing || sendJob.running || !root || !list.length;
+      go.textContent = sendJob.running ? "Another send is going on" : list.length ? `Send ${plural(list.length, "game")} (${bytes(size)})` : "Send";
     };
-    cancel.addEventListener("click", () => { if (sending) invoke("cancel_send"); else closeModal(); });
+    cancel.addEventListener("click", closeModal);
     go.addEventListener("click", async () => {
-      sending = true;
-      setBusy("send", true);
-      modalCloseable = false;
-      cancel.textContent = "Stop";
+      preparing = true;
       refresh();
-      bar.classList.remove("hidden");
       const list = games.filter((g) => ticked.has(g.path));
-      const un = await T.event.listen("send-progress", ({ payload }) => {
-        fill.style.width = `${Math.round((payload.done / Math.max(1, payload.total)) * 100)}%`;
-        status.textContent = payload.name ? `Copying ${payload.name} (${payload.done + 1} of ${payload.total})…` : "";
-      });
       try {
-        status.textContent = withArt && settings.boxArt ? "Finding box art…" : "";
-        const items = [];
-        for (const g of list) {
-          let a = null;
-          if (withArt && settings.boxArt) { try { a = await artFile(g.system, g.title); } catch { a = null; } }
-          items.push({ path: g.path, title: g.title, system: g.system, art: a });
-        }
+        const items = list.map((g) => ({ path: g.path, title: g.title, system: g.system, art: null }));
+        const f = (await foldersFor(root)).folders;
         // Games already on the device: asked about one by one (Skip first), unless
         // Settings says to always skip or always overwrite.
         const mode = settings.deviceExisting || "ask";
         let there = null;
         if (mode !== "skip") {
-          there = await invoke("on_device", { items, root, folders: (await foldersFor(root)).folders });
+          there = await invoke("on_device", { items, root, folders: f });
           const many = there.filter(Boolean).length > 1;
           let all = mode === "overwrite" ? "overwrite" : null;
           for (let i = 0; i < items.length; i++) {
@@ -1143,56 +1375,171 @@ function sendDialog(games) {
             return;
           }
         } catch { /* no check: send */ }
-        const r = await invoke("send_to_device", { items, root, folders: (await foldersFor(root)).folders });
-        const parts = [];
-        if (r.copied) parts.push(`Copied ${plural(r.copied, "game")} (${bytes(r.bytes)})`);
-        if (r.alreadyThere) parts.push(`${r.alreadyThere} already there`);
-        if (r.failed.length) parts.push(`${r.failed.length} failed: ${r.failed.map((f) => `${f.path}: ${f.message}`).join("; ")}`);
-        if (r.stopped) parts.push("stopped");
-        if (r.cardRemoved) {
-          // The card went away: wait for it, then offer to send the rest.
-          const left = r.cardRemoved.map((i) => list.find((g) => g.path === items[i].path)).filter(Boolean);
-          parts.push(`the card was removed, so ${plural(left.length, "game")} weren't copied. Put it back to carry on`);
-          ticked.clear();
-          for (const g of left) ticked.add(g.path);
-          for (const t of m.querySelectorAll(".send-list input[type=checkbox]")) t.checked = ticked.has(t.dataset.path);
-          waitingCard = true;
-          const wait = setInterval(async () => {
-            if (!document.body.contains(go)) { clearInterval(wait); return; }
-            if (await invoke("dir_exists", { path: root }).catch(() => false)) {
-              clearInterval(wait);
-              waitingCard = false;
-              status.textContent = "The card is back: send the rest when you're ready.";
-              refresh();
-            }
-          }, 1500);
-        }
-        status.textContent = parts.join(" · ") || "Nothing to send";
-        status.className = r.failed.length ? "bad small" : "muted small";
-        // All went well: say so and close; a failure or a stop stays open to be read.
-        if (!r.failed.length && !r.stopped && !r.cardRemoved) {
-          sending = false;
-          modalCloseable = true;
-          closeModal();
-          const sent = r.copied ? `Sent ${plural(r.copied, "game")} (${bytes(r.bytes)})` : "Already on the device";
-          const where = (r.places || []).map((p) => baseName(p)).join(", ");
-          toast((r.copied && r.alreadyThere ? `${sent} · ${r.alreadyThere} already there` : sent) + (where ? ` · in ${where}` : ""), false, 5000);
-        }
+        closeModal();
+        startSend({ items, sizes: items.map((it) => byPath.get(it.path)?.bytes || 0), need, root, folders: f, withArt: withArt && settings.boxArt });
       } catch (e) {
         status.textContent = String(e);
         status.className = "bad small";
       } finally {
-        un();
-        sending = false;
-        setBusy("send", false);
-        modalCloseable = true;
-        cancel.textContent = "Close";
-        refresh();
+        preparing = false;
+        if (document.body.contains(go)) refresh();
       }
     });
     row.append(cancel, go);
     m.append(row);
-    refresh();
+    syncTicks();
+  });
+}
+
+// ---------- sending in the background ----------
+// A send runs on after its window closes: the Library's status bar shows how far it's
+// got, with the bees carrying hives to a handheld, and Stop. Only one at a time.
+const sendJob = { running: false };
+let sendScene = null;
+
+function sendBarShown(on) {
+  $("send-bar").classList.toggle("hidden", !on);
+  document.body.classList.toggle("has-sendbar", on && currentView === "library");
+}
+
+function renderSendBar() {
+  const j = sendJob;
+  const text = $("send-text");
+  const tab = $("tab-send");
+  if (j.running) {
+    const pct = j.need ? Math.min(100, (j.bytes / j.need) * 100) : (Math.max(0, j.index) / Math.max(1, j.total)) * 100;
+    $("send-fill").style.width = `${pct.toFixed(1)}%`;
+    tab.classList.toggle("hidden", currentView === "library");
+    tab.style.setProperty("--p", pct.toFixed(0));
+    tab.parentElement.title = `Library (⌘2) · sending ${Math.round(pct)}%`;
+    if (j.stage === "art") text.textContent = `Finding box art${j.name ? ` for ${j.name}` : ""}…`;
+    else {
+      const secs = (Date.now() - j.copyStart) / 1000;
+      const rate = secs > 3 && j.bytes ? j.bytes / secs : 0;
+      const left = rate ? (j.need - j.bytes) / rate : 0;
+      text.replaceChildren(el("b", null, j.name ? `Copying ${j.name}` : "Copying"),
+        el("span", "muted", ` · ${Math.min(j.total, j.index + 1)} of ${j.total}${j.need ? ` · ${bytes(j.bytes)} of ${bytes(j.need)}` : ""}${left > 5 ? ` · about ${timeWords(left)} left` : ""}`));
+    }
+  } else {
+    tab.classList.add("hidden");
+    tab.parentElement.title = "Library (⌘2)";
+  }
+  document.body.classList.toggle("has-sendbar", !$("send-bar").classList.contains("hidden") && currentView === "library");
+}
+function timeWords(s) { return s < 90 ? `${Math.round(s / 10) * 10 || 10} seconds` : s < 5400 ? plural(Math.round(s / 60), "minute") : `${(s / 3600).toFixed(1)} hours`; }
+
+function sendActions(...buttons) { $("send-actions").replaceChildren(...buttons); }
+function barButton(text, run, cls) { const b = el("button", cls || null, text); b.addEventListener("click", run); return b; }
+function closeSendBar() { sendBarShown(false); if (sendScene) sendScene.stop(); }
+
+async function startSend(job) {
+  if (sendJob.running) return;
+  if (!sendScene) sendScene = new SendScene($("send-scene"));
+  Object.assign(sendJob, { running: true, stage: job.withArt ? "art" : "copy", total: job.items.length, index: -1, name: "", bytes: 0, gameStart: 0,
+    need: job.need, sizes: job.sizes, copyStart: Date.now(), job });
+  setBusy("send", true);
+  $("send-text").className = "";
+  $("send-meter").classList.remove("hidden");
+  sendActions(barButton("Stop", () => invoke("cancel_send")));
+  sendBarShown(true);
+  sendScene.start(job.items.length);
+  renderSendBar();
+  const items = job.items.map((it) => ({ ...it }));
+  if (job.withArt) {
+    for (const it of items) {
+      sendJob.name = it.title;
+      renderSendBar();
+      try { it.art = await artFile(it.system, it.title); } catch { it.art = null; }
+    }
+  }
+  sendJob.stage = "copy";
+  sendJob.copyStart = Date.now();
+  const un1 = await T.event.listen("send-progress", ({ payload }) => {
+    if (payload.name) {
+      sendJob.index = payload.done;
+      sendJob.name = payload.name;
+      sendJob.gameStart = sendJob.bytes;
+      sendScene.game(payload.done);
+    }
+    renderSendBar();
+  });
+  const un2 = await T.event.listen("send-bytes", ({ payload }) => {
+    sendJob.bytes = payload;
+    const size = sendJob.sizes[sendJob.index] || 0;
+    if (size) sendScene.fraction((payload - sendJob.gameStart) / size);
+    renderSendBar();
+  });
+  let r = null, err = null;
+  try { r = await invoke("send_to_device", { items, root: job.root, folders: job.folders }); } catch (e) { err = String(e); }
+  finally { un1(); un2(); }
+  sendJob.running = false;
+  setBusy("send", false);
+  renderSendBar();
+  $("send-fill").style.width = "100%";
+  const text = $("send-text");
+  if (err || !r) {
+    sendScene.stop("failed");
+    text.textContent = err || "The send failed";
+    text.className = "bad";
+    sendActions(barButton("Close", closeSendBar));
+    return;
+  }
+  const parts = [];
+  if (r.copied) parts.push(`Sent ${plural(r.copied, "game")} (${bytes(r.bytes)})`);
+  if (r.alreadyThere) parts.push(`${r.alreadyThere} already there`);
+  const where = (r.places || []).map((p) => baseName(p)).join(", ");
+  if (r.cardRemoved) {
+    // The card went away: wait for it, then offer to send the rest.
+    sendScene.stop("removed");
+    const rest = r.cardRemoved.map((i) => job.items[i]);
+    text.className = "bad";
+    text.textContent = `${parts.length ? `${parts.join(" · ")} · ` : ""}The card was removed, so ${plural(rest.length, "game")} weren't copied. Put it back to carry on.`;
+    sendActions(barButton("Close", closeSendBar));
+    const wait = setInterval(async () => {
+      if ($("send-bar").classList.contains("hidden") || sendJob.running) { clearInterval(wait); return; }
+      if (await invoke("dir_exists", { path: job.root }).catch(() => false)) {
+        clearInterval(wait);
+        text.className = "";
+        text.textContent = `The card is back: ${plural(rest.length, "game")} still to send.`;
+        const sizes = r.cardRemoved.map((i) => job.sizes[i]);
+        sendActions(barButton("Close", closeSendBar), barButton("Send the rest", () => startSend({ ...job, items: rest, sizes, need: sizes.reduce((a, b) => a + b, 0) }), "primary"));
+      }
+    }, 1500);
+    return;
+  }
+  if (r.failed.length) {
+    sendScene.stop("failed");
+    text.className = "bad";
+    text.textContent = `${parts.length ? `${parts.join(" · ")} · ` : ""}${plural(r.failed.length, "game")} couldn't be copied`;
+    sendActions(barButton("Details", () => sendFailures(r.failed)), barButton("Close", closeSendBar));
+    return;
+  }
+  if (r.stopped) {
+    sendScene.stop();
+    text.textContent = `Stopped${parts.length ? `: ${parts.join(" · ")}` : ""}`;
+    sendActions(barButton("Close", closeSendBar));
+    return;
+  }
+  // All went well: the bees celebrate, then the bar goes.
+  sendScene.done();
+  text.textContent = (parts.join(" · ") || "Already on the device") + (where ? ` · in ${where}` : "");
+  $("send-meter").classList.add("hidden");
+  sendActions(barButton("Close", closeSendBar));
+  if (currentView !== "library") toast(text.textContent, false, 5000);
+  setTimeout(() => { if (!sendJob.running && !$("send-bar").classList.contains("hidden") && $("send-text").textContent === text.textContent) closeSendBar(); }, 9500);
+}
+
+function sendFailures(failed) {
+  openModal((m) => {
+    m.append(el("h2", null, "Couldn't be copied"));
+    const ul = el("ul", "small-list");
+    for (const f of failed) { const li = el("li"); li.append(el("b", null, f.path), el("div", "muted small", f.message)); ul.append(li); }
+    m.append(ul);
+    const row = el("div", "modal-actions");
+    const close = el("button", "primary", "Close");
+    close.addEventListener("click", closeModal);
+    row.append(close);
+    m.append(row);
   });
 }
 
@@ -1255,7 +1602,8 @@ $("library-filter").addEventListener("input", () => { save("libraryFilter", $("l
 for (const [id, v] of [["library-as-list", "list"], ["library-as-grid", "grid"]]) {
   $(id).addEventListener("click", () => { if (settings.libraryView !== v) { saveSetting("libraryView", v); renderLibrary(); } });
 }
-$("library-sort").addEventListener("change", (e) => { saveSetting("librarySort", e.target.value); renderLibrary(); });
+$("library-sort").addEventListener("change", (e) => { saveSetting("librarySort", e.target.value); saveSetting("librarySortDir", 0); renderLibrary(); });
+$("library-group").addEventListener("click", () => { saveSetting("libraryGroup", !settings.libraryGroup); renderLibrary(); });
 $("library-more").addEventListener("click", (e) => {
   e.stopPropagation();
   const shown = shownEntries();

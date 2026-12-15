@@ -12,6 +12,7 @@ async function pickCardRoot(title) {
 // copied again, and (only if ticked) games on the card that aren't in the library
 // moved to the card's Trash.
 async function syncDialog() {
+  if (sendJob.running) { toast("A send is going on: wait for it to finish first."); return; }
   const root = await pickCardRoot("Sync with this card (its roms folder)");
   if (!root) return;
   const games = (library.entries || []).filter(isHiveGame);

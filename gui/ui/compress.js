@@ -76,7 +76,8 @@ function defaultDestFor(system) { return settings.systemDest[system] || settings
 
 // ---------- adding games ----------
 
-async function addPath(path) {
+// `quiet`: report nothing (addPaths reports the totals once).
+async function addPath(path, quiet = false) {
   try {
     const r = await invoke("add_source", { path, recursive: state.recursive, groupDiscs: settings.groupDiscs });
     for (const info of r.games) {
@@ -86,6 +87,7 @@ async function addPath(path) {
     for (const p of r.problems) if (!known.has(p.path)) state.problems.push(p);
     if (!settings.dest) saveSetting("dest", r.sourceDir);
     state.summary = null;
+    if (quiet) return r;
     const parts = [];
     if (r.games.length) parts.push(`Added ${plural(r.games.length, "game")}`);
     if (r.duplicates) parts.push(`${r.duplicates} already in the queue`);
@@ -96,7 +98,7 @@ async function addPath(path) {
   } catch (e) {
     if (/stopped/.test(String(e))) toast(`Stopped looking in ${baseName(path) || path}`, false, 4000);
     else toast(String(e), true, 8000);
-    return 0;
+    return quiet ? null : 0;
   }
 }
 
@@ -108,7 +110,22 @@ async function addPaths(paths) {
   state.searchAt = state.searchAt || { folders: 0, folder: paths[0] };
   renderSearch();
   try {
-    for (const p of paths) await addPath(p);
+    if (paths.length === 1) await addPath(paths[0]);
+    else {
+      // Several picked at once: one message with the totals.
+      let games = 0, dups = 0, bad = 0, failed = 0;
+      for (const p of paths) {
+        const r = await addPath(p, true);
+        if (!r) { failed++; continue; }
+        games += r.games.length; dups += r.duplicates || 0; bad += r.problems.length;
+      }
+      const parts = [];
+      if (games) parts.push(`Added ${plural(games, "game")}`);
+      if (dups) parts.push(`${dups} already in the queue`);
+      if (bad) parts.push(`${plural(bad, "file")} couldn't be used`);
+      if (!games && !dups && !bad && !failed) parts.push("No games found there");
+      if (parts.length) toast(parts.join(" · "), !games && !dups, 4000);
+    }
   } finally {
     state.searches -= 1;
     if (!state.searches) state.searchAt = null;
@@ -577,6 +594,14 @@ function itemRow(item) {
     li.append(note);
   }
   if (item.open) li.append(details(item));
+  // A click anywhere on the row (not on its controls or its details) opens or closes it.
+  li.addEventListener("click", (e) => {
+    if (e.target.closest("button, input, select, label, a, .game-details, .chd-details, .vchip, [contenteditable]")) return;
+    if (window.getSelection && String(window.getSelection()).trim()) return;
+    item.open = !item.open;
+    renderCompress();
+  });
+  li.classList.add("openable");
   return li;
 }
 
@@ -840,9 +865,14 @@ function renderHear() {
   $("hear").classList.toggle("hidden", !g);
   if (!g) return;
   $("hear-game").textContent = `Hear it, from ${g.info.name}:`;
-  const label = (w, text) => (hear.which === w ? (hear.busy ? "Preparing…" : "■ Stop") : `▶ ${text}`);
-  $("hear-quality").textContent = label("quality", STEPS.find((s) => s.id === presetOf(g))?.name || "This quality");
-  $("hear-original").textContent = label("original", "Original");
+  const label = (b, w, text) => {
+    b.classList.add("with-icon");
+    if (hear.which === w && hear.busy) { b.textContent = "Preparing…"; return; }
+    b.innerHTML = hear.which === w ? STOP_ICON : PLAY_ICON;
+    b.append(hear.which === w ? "Stop" : text);
+  };
+  label($("hear-quality"), "quality", STEPS.find((s) => s.id === presetOf(g))?.name || "This quality");
+  label($("hear-original"), "original", "Original");
 }
 // ---------- fit to a size ----------
 
