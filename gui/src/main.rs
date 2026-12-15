@@ -2111,8 +2111,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Discs named "(Disc 1)", "(Disc 2)" are one game's discs; so are the discs an .m3u
-    /// lists, even in a hidden folder the search doesn't look in. Each goes into the game's
+    /// Discs named "(Disc 1)", "(Disc 2)" are one game's discs, beside each other or each in
+    /// a folder named for it; so are the discs an .m3u lists, even in a hidden folder the
+    /// search doesn't look in. Each goes into the game's
     /// hidden folder in the output folder, and the new playlist lists them from beside it.
     #[test]
     fn multi_disc_games_are_grouped_and_go_into_a_hidden_folder() {
@@ -2123,6 +2124,11 @@ mod tests {
         std::fs::copy(fixture("test-segacd.chd"), dir.join("Lunar/.Lunar/A.chd")).unwrap();
         std::fs::copy(fixture("test-segacd.chd"), dir.join("Lunar/.Lunar/B.chd")).unwrap();
         std::fs::write(dir.join("Lunar/Lunar.m3u"), ".Lunar/A.chd\n.Lunar/B.chd\n").unwrap();
+        for n in 1..=2 {
+            let own = dir.join(format!("Keio/Keio (Disc {n})"));
+            std::fs::create_dir_all(&own).unwrap();
+            std::fs::copy(fixture("test-segacd.chd"), own.join(format!("Keio (Disc {n}).chd"))).unwrap();
+        }
 
         let mut queue = Queue::default();
         let added = add_to_queue(&mut queue, &dir, true).unwrap();
@@ -2131,7 +2137,9 @@ mod tests {
             .iter()
             .map(|g| g.set.as_ref().map(|s| (s.title.clone(), s.disc, s.discs)).expect("every disc is in a set"))
             .collect();
-        assert_eq!(sets.len(), 4, "{sets:?}");
+        assert_eq!(sets.len(), 6, "{sets:?}");
+        assert!(sets.contains(&("Keio".into(), 1, 2)));
+        assert!(sets.contains(&("Keio".into(), 2, 2)));
         assert!(sets.contains(&("Snatcher (USA)".into(), 2, 2)));
         assert!(sets.contains(&("Lunar".into(), 1, 2)));
         assert!(sets.contains(&("Lunar".into(), 2, 2)));

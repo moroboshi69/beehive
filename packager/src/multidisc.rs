@@ -111,6 +111,47 @@ pub fn disc_number(stem: &str) -> Option<(String, usize)> {
     None
 }
 
+/// A disc named "Game (Disc N)", as a multi-disc game's disc: see [`named_disc`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NamedDisc {
+    /// The folder the game's discs are grouped in.
+    pub folder: PathBuf,
+    /// The game's name: the disc's name without "(Disc N)".
+    pub title: String,
+    /// Which disc it is, from 1.
+    pub disc: usize,
+    /// The disc's own folder's name, when it is in a folder named for it alone.
+    pub own_folder: Option<String>,
+}
+
+/// Which multi-disc game a disc image is a disc of, by its name: discs named "Game (Disc 1)",
+/// "Game (Disc 2)"… in one folder are one game's (once [`whole_set`] says they're all
+/// there). A disc in a folder named for it alone, as many dumps come
+/// (`Game (Disc 2)/Game (Disc 2).cue`), is in the folder above it. `None` if the name says
+/// no disc number.
+pub fn named_disc(image: &Path) -> Option<NamedDisc> {
+    let stem = image.file_stem()?.to_string_lossy();
+    let (title, disc) = disc_number(&stem)?;
+    let dir = crate::msu::folder_of(image);
+    let own = dir
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .filter(|n| disc_number(n).is_some_and(|(t, d)| t == title && d == disc));
+    let folder = match &own {
+        Some(_) => crate::msu::folder_of(dir).to_path_buf(),
+        None => dir.to_path_buf(),
+    };
+    Some(NamedDisc { folder, title, disc, own_folder: own })
+}
+
+/// Whether discs numbered `numbers` (in any order) are a whole game: 1, 2, 3…, one of each,
+/// none missing, and more than one.
+pub fn whole_set(numbers: &[usize]) -> bool {
+    let mut n = numbers.to_vec();
+    n.sort_unstable();
+    n.len() > 1 && n.iter().enumerate().all(|(k, &d)| d == k + 1)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -123,6 +164,36 @@ mod tests {
         assert_eq!(disc_number("Night Trap (CD 1)"), Some(("Night Trap".into(), 1)));
         assert_eq!(disc_number("Sonic CD (Europe)"), None);
         assert_eq!(disc_number("Discworld (USA)"), None);
+    }
+
+    #[test]
+    fn named_discs() {
+        let d = named_disc(Path::new("Saturn/Saga (USA)/Saga (USA) (Disc 2)/Saga (USA) (Disc 2).cue")).unwrap();
+        assert_eq!(
+            d,
+            NamedDisc {
+                folder: PathBuf::from("Saturn/Saga (USA)"),
+                title: "Saga (USA)".into(),
+                disc: 2,
+                own_folder: Some("Saga (USA) (Disc 2)".into()),
+            }
+        );
+        // Beside the other discs: their folder
+        let d = named_disc(Path::new("Sega CD/Snatcher (USA) (Disc 1).chd")).unwrap();
+        assert_eq!((d.folder, d.own_folder), (PathBuf::from("Sega CD"), None));
+        // A folder named for another disc, or another game, isn't the disc's own
+        assert_eq!(named_disc(Path::new("x/Lone (Disc 1)/Lone (Disc 2).cue")).unwrap().folder, PathBuf::from("x/Lone (Disc 1)"));
+        assert_eq!(named_disc(Path::new("x/Other (Disc 2)/Lone (Disc 2).cue")).unwrap().own_folder, None);
+        assert_eq!(named_disc(Path::new("Lone (Disc 2).cue")).unwrap().folder, PathBuf::from("."));
+        assert_eq!(named_disc(Path::new("x/Lone.cue")), None);
+    }
+
+    #[test]
+    fn whole_sets() {
+        assert!(whole_set(&[2, 1, 3]));
+        assert!(!whole_set(&[1]));
+        assert!(!whole_set(&[1, 3]));
+        assert!(!whole_set(&[1, 2, 2]));
     }
 
     #[test]

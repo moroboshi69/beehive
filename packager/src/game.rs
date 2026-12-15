@@ -418,7 +418,8 @@ fn open_set(
     Ok(out)
 }
 
-/// Discs named "Game (Disc 1)", "Game (Disc 2)"… in one folder, for one console, with no
+/// Discs named "Game (Disc 1)", "Game (Disc 2)"… in one folder (or each in a folder named
+/// for it, in one folder: [`crate::multidisc::named_disc`]), for one console, with no
 /// playlist, are made one game's discs.
 fn group_by_name(games: &mut [std::result::Result<Game, GameProblem>]) {
     use std::collections::HashMap;
@@ -432,16 +433,12 @@ fn group_by_name(games: &mut [std::result::Result<Game, GameProblem>]) {
         if d.set.is_some() {
             continue;
         }
-        let Some((name, n)) = crate::multidisc::disc_number(&d.base_name) else { continue };
-        groups
-            .entry((crate::msu::folder_of(&d.image).to_path_buf(), name, format!("{:?}", d.system)))
-            .or_default()
-            .push((i, n));
+        let Some(n) = crate::multidisc::named_disc(&d.image) else { continue };
+        groups.entry((n.folder, n.title, format!("{:?}", d.system))).or_default().push((i, n.disc));
     }
-    for ((_, title, _), mut members) in groups {
-        members.sort_by_key(|&(_, n)| n);
-        // Disc 1, 2, 3…: one of each, none missing.
-        if members.len() < 2 || members.iter().enumerate().any(|(k, &(_, n))| n != k + 1) {
+    for ((_, title, _), members) in groups {
+        let numbers: Vec<usize> = members.iter().map(|&(_, n)| n).collect();
+        if !crate::multidisc::whole_set(&numbers) {
             continue;
         }
         let count = members.len();
