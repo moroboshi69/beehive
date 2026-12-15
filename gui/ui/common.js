@@ -40,6 +40,10 @@ const settings = {
   // column's usual way). "system" sorts by system, then by name.
   librarySort: saved("librarySort", "name"),
   librarySortDir: saved("librarySortDir", 0),
+  playerViews: saved("playerViews", {}), // per Player view: { as: grid|list|columns, sort, group, size }
+  colWidths: saved("colWidths", {}), // the column browser's widths, by column
+  colFolded: saved("colFolded", {}), // and which columns are folded up
+  compactList: saved("compactList", false), // smaller rows in lists
   libraryView: saved("libraryView", "list"),
   boxArt: saved("boxArt", true),
   deviceRoot: saved("deviceRoot", null),

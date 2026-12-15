@@ -42,7 +42,7 @@ T.event.listen("opened", takeOpened);
     document.querySelectorAll(".app-version").forEach((e) => { e.textContent = v; });
   } catch { /* unknown */ }
   const main = playlistById(MAIN_ID);
-  lib.selected = main.items.length ? { kind: "playlist", id: MAIN_ID } : { kind: "home" };
+  lib.selected = main.items.length ? { kind: "playlist", id: MAIN_ID } : null; // null: Recently opened, or the welcome
   if (settings.resumeOnStart) restoreResume();
   showView(settings.openOn || "player");
   renderTransport();

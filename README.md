@@ -224,12 +224,23 @@ things Beehive does the first time it opens.
   double-click a `.hive` in Finder) to see the game's tracks; its box art, system, size,
   space saved, music and the result of a full check of the file (like `beehive verify`)
   stay at the top while the tracks scroll, beside a Now playing pane that follows the music. A `.chd`'s CD audio tracks play like a pack's.
-  **Playlists** in the sidebar hold tracks from any game. In the sidebar a click highlights
-  a playlist or a recently opened game, a double-click (or Return) opens it and plays it from
-  its first track, and its menu (right-click or ⋯) has Show without playing; dragging a game
-  onto a playlist adds its tracks, and dragging a playlist moves it. A playlist's page and
-  menu export it (the tracks as music files and an `.m3u8`), clear, rename or delete it. Tracks of a `.hive` opened from
-  Finder join the Main Playlist. In a playlist, chosen tracks can be dragged to a new place
+  The sidebar works like the Music app's. Its **Library** section has Recently opened,
+  **Systems** and **Games**, and each shows as a **grid** of box art, a **list**, or
+  **columns**: systems, then that system's games, then the chosen game's own page on the
+  right (its buttons, info panes and tracks). Columns are made wider or narrower by dragging their edge (a double-click puts one
+  back) and fold up to a thin strip with the ‹ in their heading. Each view keeps its own
+  layout and order (by name, system, most tracks, longest music, newest, recently played),
+  and in a grid or list "By system" puts a heading over each system's games; a slider sets
+  the size of the box art. Below are your **playlists**, each with a picture: a click on a
+  playlist's picture picks a game's box art or a picture file (a playlist of one game shows
+  that game's box art by itself). A playlist shows as a list of tracks or as a grid of its
+  games, where a click on a game shows its tracks. A click in the sidebar shows what's
+  clicked and nothing plays; a track plays on a double-click, and a game or playlist with
+  its Play or Shuffle button. Tracks, games and whole systems dragged onto a playlist are
+  added to it, and playlists are dragged up or down to reorder them; both sidebar groups
+  fold up with a click on their heading. "New playlist “Lunar”" makes a playlist under a
+  game's name in one click. **Compact lists** in Settings makes the rows smaller.
+  Tracks of a `.hive` opened from Finder join the Main Playlist. In a playlist, chosen tracks can be dragged to a new place
   or removed with Delete. The search box finds games by name and tracks by name. **Extract…**
   writes a game's files into a folder: the ROM, the data uncompressed (a Sega CD's data
   track as an `.iso`) and the music as `.ogg`/`.flac`, or for an SNES game a playable MSU-1
@@ -237,7 +248,7 @@ things Beehive does the first time it opens.
   the game), play/pause, previous/next, ±10 seconds, a scrub bar, shuffle, repeat (off,
   all, one track), a sleep timer and the volume; the Mac's media keys work too. A track
   that loops plays its loop twice and fades out (Settings changes this).
-- **Library** lists every `.hive` and `.chd` in the folders you add, with columns for
+- **Files** lists every `.hive` and `.chd` in the folders you add, with columns for
   name, system, tracks, music, size, space saved, date added and whether the file checks
   out; a click on a column's heading sorts by it, another turns the order round (or show
   them as a grid of box art). The pane beside the list shows the chosen game (box art,
@@ -250,7 +261,7 @@ things Beehive does the first time it opens.
   firmware's folder for its system, with or without box art, asks about games already on
   the card and checks there's room, and then runs in the background with a progress bar
   (if the card is pulled out, Send the rest finishes later). Games can also be dragged out
-  to Finder. The Library's ⋯ menu checks every file, finds duplicates, shows the library's
+  to Finder. The ⋯ menu in Files checks every file, finds duplicates, shows the library's
   health, gets box art for every game, exports a list, and works with cards: Sync with a
   card…, Check a card… and its BIOS files, and backing up and putting back a card's saves.
 - **Info** (from the Player's box art or a game's ⋯ menu) shows the game's box art, title

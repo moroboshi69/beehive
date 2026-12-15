@@ -60,6 +60,7 @@ function renderSettings() {
   $("set-notify").checked = !!settings.notifyDone;
   $("set-fade").value = String(settings.fadeSeconds);
   $("set-resume").checked = !!settings.resumeOnStart;
+  $("set-compact").checked = !!settings.compactList;
   $("set-after-game").value = settings.afterGame;
   $("set-device-existing").value = settings.deviceExisting;
   // The Library's folders, each with its × to stop looking there.
@@ -211,6 +212,8 @@ $("set-existing").addEventListener("change", (e) => saveSetting("existingFile", 
 $("set-notify").addEventListener("change", (e) => saveSetting("notifyDone", e.target.checked));
 $("set-fade").addEventListener("change", (e) => saveSetting("fadeSeconds", Number(e.target.value)));
 $("set-resume").addEventListener("change", (e) => saveSetting("resumeOnStart", e.target.checked));
+$("set-compact").addEventListener("change", (e) => { saveSetting("compactList", e.target.checked); document.body.classList.toggle("compact", e.target.checked); });
+document.body.classList.toggle("compact", !!settings.compactList);
 $("set-after-game").addEventListener("change", (e) => saveSetting("afterGame", e.target.value));
 $("set-device-existing").addEventListener("change", (e) => saveSetting("deviceExisting", e.target.value));
 // ---------- Find folders ----------
@@ -307,8 +310,8 @@ $("find-device-folders").addEventListener("click", () => findDeviceFolders());
 
 const TOUR = [
   { title: "Compress", view: "compress", text: "Add MSU-1, MSU-MD, Sega CD, PC Engine CD and Saturn games with **+**, or drop their folders on the window. Beehive packs each into one **.hive** file, a fraction of the size, at the music quality you choose. Disc games can be made into **.chd** files instead." },
-  { title: "Play", view: "player", text: "Every .hive's soundtrack plays in the **Music Player**: by game, or in playlists of your own. The **Library** lists every .hive and .chd in your folders, checks them, and finds their box art." },
-  { title: "Send", view: "library", text: "Plug in your handheld's card and choose **Send to Device** in the Library. **Find folders…** works out where each system's games go on the card, and Beehive remembers each card after that. The games play in the **Beehive emulator cores**." },
+  { title: "Play", view: "player", text: "Every .hive's soundtrack plays in the **Music Player**: by game, or in playlists of your own. **Files** lists every .hive and .chd in your folders, checks them, and finds their box art." },
+  { title: "Send", view: "library", text: "Plug in your handheld's card and choose **Send to Device** in Files. **Find folders…** works out where each system's games go on the card, and Beehive remembers each card after that. The games play in the **Beehive emulator cores**." },
 ];
 function tour(step = 0) {
   const s = TOUR[step];

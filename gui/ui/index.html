@@ -16,7 +16,7 @@
   </div>
   <nav class="tabs" role="tablist" aria-label="Screens">
     <button role="tab" data-view="player" id="tab-player" title="Music Player (⌘1)">Music Player</button>
-    <button role="tab" data-view="library" id="tab-library" title="Library (⌘2)">Library<span class="tab-progress hidden" id="tab-send" aria-hidden="true"></span></button>
+    <button role="tab" data-view="library" id="tab-library" title="Files (⌘2)">Files<span class="tab-progress hidden" id="tab-send" aria-hidden="true"></span></button>
     <button role="tab" data-view="compress" id="tab-compress" title="Compress (⌘3)">Compress <span class="tab-badge hidden" id="compress-badge"></span></button>
     <button role="tab" data-view="settings" id="tab-settings" title="Settings (⌘4)">Settings</button>
   </nav>
@@ -40,28 +40,26 @@
         <button class="wide" id="new-hive">New Hive…</button>
         <input type="search" id="player-search" placeholder="Search music" title="Search every game's and playlist's tracks (⌘F)" aria-label="Search music">
       </div>
-      <div class="side-group">
-        <div class="side-head"><span>Playlists</span><button class="icon" id="new-playlist" title="New playlist" aria-label="New playlist">+</button></div>
-        <ul id="playlist-nav" class="side-list"></ul>
-      </div>
-      <div class="side-group">
-        <div class="side-head"><span>Recently opened</span></div>
-        <ul id="recent-nav" class="side-list"></ul>
+      <div class="side-scroll">
+        <div class="side-group" data-group="library">
+          <div class="side-head" role="button" tabindex="0" aria-expanded="true" title="Hide or show the Library"><span class="side-head-name"><span class="side-chevron expander open" aria-hidden="true"></span>Library</span></div>
+          <ul id="library-nav" class="side-list"></ul>
+        </div>
+        <div class="side-group" data-group="playlists">
+          <div class="side-head" role="button" tabindex="0" aria-expanded="true" title="Hide or show the playlists"><span class="side-head-name"><span class="side-chevron expander open" aria-hidden="true"></span>Playlists</span><button class="icon" id="new-playlist" title="New playlist" aria-label="New playlist">+</button></div>
+          <ul id="playlist-nav" class="side-list"></ul>
+        </div>
       </div>
     </aside>
     <div class="content" id="player-content"></div>
-    <div id="player-selbar" class="sel-bar hidden" role="toolbar" aria-label="Chosen tracks">
-      <span class="sel-text"><span id="player-selcount" class="sel-count"></span><span id="player-selhint" class="muted small"></span></span>
-      <span class="sel-actions" id="player-selactions"></span>
-    </div>
   </section>
 
-  <!-- ============ Library ============ -->
+  <!-- ============ Files (the "library" view) ============ -->
   <section id="view-library" class="view hidden">
     <div class="content wide-content">
       <div class="page-head">
         <div>
-          <h2 class="page-title">Library</h2>
+          <h2 class="page-title">Files</h2>
           <p class="muted" id="library-sub"></p>
         </div>
         <div class="row gap">
@@ -249,7 +247,7 @@
           <div class="set-name"><b title="The page Beehive shows when it starts.">Open on</b><button class="info-i" data-short="The page Beehive shows when it starts."></button></div>
           <select id="set-open-on" class="select" aria-label="Open on">
             <option value="player">Music Player</option>
-            <option value="library">Library</option>
+            <option value="library">Files</option>
             <option value="compress">Compress</option>
           </select>
         </div>
@@ -258,11 +256,11 @@
       <section class="card set-library">
         <h2>Library</h2>
         <div class="setting">
-          <div class="set-name"><b title="The folders the Library lists games from.">Library folders</b><button class="info-i" data-short="The folders the Library lists games from." data-long="Every .hive and .chd in these folders, and the folders inside them, shows in the [[Library]].|Remove a folder with its ×. The files stay where they are."></button></div>
+          <div class="set-name"><b title="The folders your games are listed from.">Library folders</b><button class="info-i" data-short="The folders your games are listed from." data-long="Every .hive and .chd in these folders, and the folders inside them, shows in [[Files]] and the [[Music Player]].|Remove a folder with its ×. The files stay where they are."></button></div>
           <div class="path-row"><div id="set-library-folders" class="chips"></div><button class="small" id="set-library-add">Add…</button></div>
         </div>
         <label class="setting check-setting">
-          <div class="set-name"><b title="Notice files added or deleted outside Beehive.">Watch for changes</b><button class="info-i" data-short="Notice files added or deleted outside Beehive." data-long="While the [[Library]] is showing, its folders are looked at again every 10 seconds, and whenever Beehive comes back to the front.|Turn this off for slow network drives; [[Rescan]] still works."></button></div>
+          <div class="set-name"><b title="Notice files added or deleted outside Beehive.">Watch for changes</b><button class="info-i" data-short="Notice files added or deleted outside Beehive." data-long="While [[Files]] is showing, its folders are looked at again every 10 seconds, and whenever Beehive comes back to the front.|Turn this off for slow network drives; [[Rescan]] still works."></button></div>
           <input type="checkbox" id="set-watch">
         </label>
       </section>
@@ -309,7 +307,7 @@
           </select>
         </div>
         <label class="setting check-setting">
-          <div class="set-name"><b title="Store box art, title screen and screenshot inside each new ((.hive)).">Put pictures in new .hive files</b><button class="info-i" data-short="Store box art, title screen and screenshot inside each new ((.hive))." data-long="The pictures come from libretro-thumbnails, found by the game's name.|They travel with the file, so other devices see them too.|Change them later in [[Library]] › [[⋯]] › [[Info…]]."></button></div>
+          <div class="set-name"><b title="Store box art, title screen and screenshot inside each new ((.hive)).">Put pictures in new .hive files</b><button class="info-i" data-short="Store box art, title screen and screenshot inside each new ((.hive))." data-long="The pictures come from libretro-thumbnails, found by the game's name.|They travel with the file, so other devices see them too.|Change them later in [[Files]] › [[⋯]] › [[Info…]]."></button></div>
           <input type="checkbox" id="set-embed">
         </label>
         <label class="setting check-setting">
@@ -333,7 +331,7 @@
       <section class="card set-player">
         <h2>Music Player</h2>
         <label class="setting check-setting">
-          <div class="set-name"><b title="Show each game's box art.">Show box art</b><button class="info-i" data-short="Show each game's box art." data-long="Pictures come from libretro-thumbnails on GitHub and are kept on this computer.|To pick another: [[Library]] › [[⋯]] › [[Change box art…]], or click the box art in the [[Music Player]] and choose a picture › [[Change]]."></button></div>
+          <div class="set-name"><b title="Show each game's box art.">Show box art</b><button class="info-i" data-short="Show each game's box art." data-long="Pictures come from libretro-thumbnails on GitHub and are kept on this computer.|To pick another: [[Files]] › [[⋯]] › [[Change box art…]], or click the box art in the [[Music Player]] and choose a picture › [[Change]]."></button></div>
           <input type="checkbox" id="set-art">
         </label>
         <div class="setting">
@@ -358,11 +356,15 @@
           </select>
         </div>
         <label class="setting check-setting">
+          <div class="set-name"><b title="Smaller rows, so more fit on screen.">Compact lists</b><button class="info-i" data-short="Smaller rows, so more fit on screen." data-long="Track lists and game lists in the [[Music Player]] use smaller rows."></button></div>
+          <input type="checkbox" id="set-compact">
+        </label>
+        <label class="setting check-setting">
           <div class="set-name"><b title="Start where the music stopped last time.">Resume where you left off</b><button class="info-i" data-short="Start where the music stopped last time." data-long="When Beehive starts, the last track and the place in it are ready in the [[Music Player]]; press {{Space}} to play."></button></div>
           <input type="checkbox" id="set-resume">
         </label>
         <div class="setting">
-          <div class="set-name"><b title="What plays after a game's last track.">When a game's music ends</b><button class="info-i" data-short="What plays after a game's last track." data-long="**Stop** stops.|**Play the next game** goes on to the next game in the [[Library]]'s order.|Repeat in the playback bar still repeats the game, as before."></button></div>
+          <div class="set-name"><b title="What plays after a game's last track.">When a game's music ends</b><button class="info-i" data-short="What plays after a game's last track." data-long="**Stop** stops.|**Play the next game** goes on to the next game in the order [[Files]] shows them.|Repeat in the playback bar still repeats the game, as before."></button></div>
           <select id="set-after-game" class="select" aria-label="When a game's music ends">
             <option value="stop">Stop</option>
             <option value="next">Play the next game</option>

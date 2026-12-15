@@ -1,4 +1,4 @@
-// Beehive · card tools in Library › ⋯: Sync with a card, back up and put back its saves,
+// Beehive · card tools in Files › ⋯: Sync with a card, back up and put back its saves,
 // and check its BIOS files. (Sending games is library.js's sendDialog.)
 "use strict";
 
@@ -119,7 +119,7 @@ async function restoreSavesDialog() {
   const name = f.known ? f.known.name : f.card ? f.card.volume : baseName(root);
   const cardRoot = f.card ? f.card.mount : root;
   const backups = await invoke("list_backups", { card: name }).catch(() => []);
-  if (!backups.length) { toast(`No backups of ${name} yet: Library › ⋯ › Back up a card's saves makes one.`); return; }
+  if (!backups.length) { toast(`No backups of ${name} yet: Files › ⋯ › Back up a card's saves makes one.`); return; }
   openModal((m) => {
     m.append(el("h2", null, `Put saves back on ${name}`));
     const sel = el("select", "select");

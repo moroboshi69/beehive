@@ -1,4 +1,4 @@
-// The Library screen: every .hive in the folders you choose, with box art, sorting, what
+// The Files screen (the "library" view): every .hive in the folders you choose, with box art, sorting, what
 // compressing saved, a check of every file, a duplicate finder, and copying games to a
 // handheld. Also the box art the Player shows.
 "use strict";
@@ -341,7 +341,7 @@ function renderLibrary() {
   add.replaceChildren();
   add.insertAdjacentHTML("beforeend", FOLDER_ICON);
   add.append(nf ? ` ${plural(nf, "folder")}` : " Add folder…");
-  add.title = nf ? `The Library lists games from: ${settings.libraryFolders.map(pathText).join(", ")}\nClick to add or remove folders` : "Add a folder of .hive and .chd files";
+  add.title = nf ? `Your games are listed from: ${settings.libraryFolders.map(pathText).join(", ")}\nClick to add or remove folders` : "Add a folder of .hive and .chd files";
   add.classList.toggle("primary", !nf);
   $("library-folders").classList.add("hidden");
   $("library-sort").value = sortKey();
@@ -1438,7 +1438,7 @@ function renderSendBar() {
     $("send-fill").style.width = `${pct.toFixed(1)}%`;
     tab.classList.toggle("hidden", currentView === "library");
     tab.style.setProperty("--p", pct.toFixed(0));
-    tab.parentElement.title = `Library (⌘2) · sending ${Math.round(pct)}%`;
+    tab.parentElement.title = `Files (⌘2) · sending ${Math.round(pct)}%`;
     if (j.stage === "art") text.textContent = `Finding box art${j.name ? ` for ${j.name}` : ""}…`;
     else {
       const secs = (Date.now() - j.copyStart) / 1000;
@@ -1449,7 +1449,7 @@ function renderSendBar() {
     }
   } else {
     tab.classList.add("hidden");
-    tab.parentElement.title = "Library (⌘2)";
+    tab.parentElement.title = "Files (⌘2)";
   }
   document.body.classList.toggle("has-sendbar", !$("send-bar").classList.contains("hidden") && currentView === "library");
 }
@@ -1597,7 +1597,7 @@ $("library-add").addEventListener("click", () => (settings.libraryFolders.length
 function libraryFoldersDialog() {
   openModal((m) => {
     m.append(el("h2", null, "Library folders"));
-    m.append(el("p", "muted small", "Every .hive and .chd in these folders, and the folders inside them, shows in the Library."));
+    m.append(el("p", "muted small", "Every .hive and .chd in these folders, and the folders inside them, shows in Files and the Music Player."));
     const ul = el("ul", "folder-list");
     const draw = () => {
       ul.replaceChildren();

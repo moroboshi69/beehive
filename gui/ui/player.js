@@ -9,8 +9,9 @@ const MAIN_ID = "main";
 const lib = {
   playlists: saved("playlists", [{ id: MAIN_ID, name: "Main Playlist", items: [] }]),
   recents: saved("recentHives", []), // { path, title, system }
+  lastPlayed: saved("lastPlayed", {}), // path → when a game last started playing (for "Recently played")
   names: saved("trackNames", {}), // "system:title#number" → name
-  // What the Player shows: { kind: "home" } | { kind: "hive", path } | { kind: "playlist", id }
+  // What the Player shows: null (see playerSel) | { kind: "hive", path } | { kind: "playlist", id } | { kind: "recent" | "systems" (sys) | "games" | "tracks" | "search" }
   selected: null,
   hives: new Map(), // path → what open_hive said
   checks: new Map(), // path → { status: "checking" | "ok" | "bad", message }
@@ -53,15 +54,37 @@ function addToPlaylist(id, items) {
   return n;
 }
 
-async function newPlaylist(items) {
-  const name = await askText("New playlist", `Playlist ${lib.playlists.length}`, "Create");
-  if (!name) return null;
+// The games these tracks come from, by name, in order (a multi-disc game's discs as one).
+function gameNames(items) {
+  const names = [];
+  for (const it of items || []) {
+    const n = String(it.title || "").replace(/\s*\((Disc|Disk|CD)\s*\d+[^)]*\)/i, "").trim();
+    if (n && !names.includes(n)) names.push(n);
+  }
+  return names;
+}
+// A playlist name nobody has yet: "Lunar", else "Lunar 2", "Lunar 3"…
+function freeName(base) {
+  const taken = new Set(lib.playlists.map((p) => p.name.toLowerCase()));
+  if (!taken.has(base.toLowerCase())) return base;
+  for (let i = 2; ; i++) if (!taken.has(`${base} ${i}`.toLowerCase())) return `${base} ${i}`;
+}
+function makePlaylist(name, items) {
   const pl = { id: `p${Date.now().toString(36)}`, name, items: [] };
   lib.playlists.push(pl);
   savePlaylists();
   if (items && items.length) addToPlaylist(pl.id, items);
   renderPlayerNav();
   return pl;
+}
+
+async function newPlaylist(items) {
+  // The box starts with the game's name ("Lunar", or "Lunar + 2 more").
+  const names = gameNames(items);
+  const suggest = names.length === 1 ? freeName(names[0]) : names.length > 1 ? `${names[0]} + ${names.length - 1} more` : `Playlist ${lib.playlists.length}`;
+  const name = await askText("New playlist", suggest, "Create");
+  if (!name) return null;
+  return makePlaylist(name, items);
 }
 
 // "Add to playlist" choices for these tracks.
@@ -73,6 +96,15 @@ function playlistEntries(items, except) {
       toast(n ? `Added ${plural(n, "track")} to ${pl.name}` : `${pl.name} already has ${items.length === 1 ? "that track" : "those tracks"}`, false, 3000);
     },
   }));
+  // Tracks of one game: a playlist under its name, in one click.
+  const names = gameNames(items);
+  if (names.length === 1) {
+    const name = freeName(names[0]);
+    entries.push({ label: `New playlist “${name}”`, action: () => {
+      const pl = makePlaylist(name, items);
+      toast(`Made ${pl.name} with ${plural(items.length, "track")}`, false, 3000);
+    } });
+  }
   entries.push({ label: "New playlist…", action: async () => {
     const pl = await newPlaylist(items);
     if (pl) toast(`Made ${pl.name} with ${plural(items.length, "track")}`, false, 3000);
@@ -170,71 +202,102 @@ function stepGame(path, by) {
 
 // ---------- the Player's sidebar ----------
 
-// The sidebar: a click highlights a playlist or game (and it can then be dragged), a
-// double-click or Return opens it and plays it from its first track, and its menu
-// (right-click or ⋯) has Show without playing. Dragging a game onto a playlist adds its
-// tracks there; dragging a playlist moves it up or down the list.
-let sidePick = null; // "playlist:<id>" or "hive:<path>"
+// The sidebar, as in the Music app: a Library section (Recently opened, Systems, Games,
+// Tracks) and the playlists. A click shows what's clicked (nothing plays); ↑/↓ move
+// through it; a playlist's menu is a right-click or its ⋯. Tracks, games and systems
+// dragged onto a playlist are added to it, and playlists are dragged to reorder them.
+const sideClosed = new Set(saved("sideClosed", []));
+function markSideGroups() {
+  for (const g of document.querySelectorAll("#view-player .side-group")) {
+    const closed = sideClosed.has(g.dataset.group);
+    g.classList.toggle("closed", closed);
+    g.querySelector(".side-head").setAttribute("aria-expanded", String(!closed));
+    g.querySelector(".side-chevron").classList.toggle("open", !closed);
+  }
+}
+for (const g of document.querySelectorAll("#view-player .side-group")) {
+  g.querySelector(".side-chevron").innerHTML = CHEVRON;
+  const h = g.querySelector(".side-head");
+  const flip = () => {
+    const k = g.dataset.group;
+    if (sideClosed.has(k)) sideClosed.delete(k); else sideClosed.add(k);
+    save("sideClosed", [...sideClosed]);
+    markSideGroups();
+  };
+  h.addEventListener("click", (e) => { if (!e.target.closest("button")) flip(); });
+  h.addEventListener("keydown", (e) => { if ((e.key === "Enter" || e.key === " ") && e.target === h) { e.preventDefault(); flip(); } });
+}
+markSideGroups();
+
+const CLOCK_ICON = '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 7.5V12l3 2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>';
+const PAD_ICON = '<svg viewBox="0 0 24 24"><path d="M7 8h10a4 4 0 0 1 4 4v1a3 3 0 0 1-5.4 1.8L14.5 14h-5l-1.1.8A3 3 0 0 1 3 13v-1a4 4 0 0 1 4-4z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="M8 10.5v3M6.5 12h3" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><circle cx="16" cy="11.2" r="1" fill="currentColor"/><circle cx="17.5" cy="13" r="1" fill="currentColor"/></svg>';
+const GRID_ICON = '<svg viewBox="0 0 24 24"><rect x="4" y="4" width="7" height="7" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.7"/><rect x="13" y="4" width="7" height="7" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.7"/><rect x="4" y="13" width="7" height="7" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.7"/><rect x="13" y="13" width="7" height="7" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.7"/></svg>';
+const NOTE_ICON = '<svg viewBox="0 0 24 24"><path d="M9 18V6l10-2v12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><circle cx="6.5" cy="18" r="2.5" fill="currentColor"/><circle cx="16.5" cy="16" r="2.5" fill="currentColor"/></svg>';
+const LIB_SECTIONS = [["recent", "Recently opened", CLOCK_ICON], ["systems", "Systems", PAD_ICON], ["games", "Games", GRID_ICON]];
+
+// What the Player shows when nothing was picked yet: the recently opened games once
+// there are any (or a library), else the welcome.
+function playerSel() {
+  if (lib.selected) return lib.selected;
+  return lib.recents.length || (typeof library !== "undefined" && library.entries && library.entries.length) ? { kind: "recent" } : { kind: "home" };
+}
+function showSection(kind, extra) { lib.selected = { kind, ...(extra || {}) }; renderPlayerNav(); renderPlayerContent(); }
+
 function renderPlayerNav() {
-  const sel = lib.selected || {};
+  const sel = playerSel();
+  const nav = $("library-nav");
+  nav.replaceChildren();
+  for (const [kind, label, icon] of LIB_SECTIONS) {
+    const li = el("li", `side-item${sel.kind === kind ? " on" : ""}`);
+    li.tabIndex = 0;
+    const ic = el("span", "side-icon");
+    ic.innerHTML = icon;
+    li.append(ic, el("span", "side-name", label));
+    sideItem(li, () => showSection(kind, kind === "systems" && settings.lastSystem ? { sys: settings.lastSystem } : null));
+    nav.append(li);
+  }
   const ul = $("playlist-nav");
   ul.replaceChildren();
   for (const pl of lib.playlists) {
     const li = el("li", `side-item${sel.kind === "playlist" && sel.id === pl.id ? " on" : ""}`);
-    li.dataset.pick = `playlist:${pl.id}`;
     li.dataset.playlist = pl.id;
     li.tabIndex = 0;
-    const icon = el("span", "side-icon");
-    icon.innerHTML = pl.id === MAIN_ID
-      ? '<svg viewBox="0 0 24 24"><path d="M4 6h12M4 11h12M4 16h7M17 14v6m-3-3h6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>'
-      : '<svg viewBox="0 0 24 24"><path d="M9 18V6l10-2v12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><circle cx="6.5" cy="18" r="2.5" fill="currentColor"/><circle cx="16.5" cy="16" r="2.5" fill="currentColor"/></svg>';
+    const thumb = el("span", "side-thumb");
+    playlistPicture(thumb, pl, true);
     const more = iconButton("More", MORE_ICON, (e) => { if (e) e.stopPropagation(); playlistNavMenu(more, pl); });
     more.classList.add("side-more");
     more.tabIndex = -1;
-    li.append(icon, el("span", "side-name", pl.name), el("span", "side-count", String(pl.items.length)), more);
-    sideItem(li, () => playPlaylist(pl), () => playlistNavMenu(li, pl));
+    li.append(thumb, el("span", "side-name", pl.name), el("span", "side-count", String(pl.items.length)), more);
+    sideItem(li, () => showPlaylist(pl), () => playlistNavMenu(li, pl));
+    sideDrag(li);
     ul.append(li);
   }
-  const rec = $("recent-nav");
-  rec.replaceChildren();
-  if (!lib.recents.length) rec.append(el("li", "side-empty", "Nothing yet"));
-  for (const r of lib.recents) {
-    const li = el("li", `side-item${sel.kind === "hive" && sel.path === r.path ? " on" : ""}`);
-    li.dataset.pick = `hive:${r.path}`;
-    li.dataset.hive = r.path;
-    li.tabIndex = 0;
-    li.title = r.path;
-    const more = iconButton("More", MORE_ICON, (e) => { if (e) e.stopPropagation(); recentMenu(more, r); });
-    more.classList.add("side-more");
-    more.tabIndex = -1;
-    li.append(el("span", `dot sys-${r.system}`), el("span", "side-name", r.title), more);
-    sideItem(li, () => playRecent(r), () => recentMenu(li, r));
-    rec.append(li);
-  }
-  markSidePick();
+  const add = el("li", "side-item side-new");
+  add.tabIndex = 0;
+  const plus = el("span", "side-icon");
+  plus.textContent = "+";
+  add.append(plus, el("span", "side-name", "New playlist"));
+  sideItem(add, () => $("new-playlist").click());
+  ul.append(add);
 }
 
-function markSidePick() {
-  for (const li of document.querySelectorAll("#view-player .side-item")) li.classList.toggle("picked", li.dataset.pick === sidePick);
-}
-
-function sideItem(li, playIt, menu) {
-  li.addEventListener("click", (e) => {
-    if (e.target.closest("button") || li.dataset.dragged) return;
-    sidePick = li.dataset.pick;
-    markSidePick();
-  });
-  li.addEventListener("dblclick", (e) => { if (!e.target.closest("button")) playIt(); });
+function sideItem(li, showIt, menu) {
+  li.addEventListener("click", (e) => { if (!e.target.closest("button") && !li.dataset.dragged) showIt(); });
   li.addEventListener("keydown", (e) => {
-    if (e.key === "Enter") { e.preventDefault(); playIt(); }
+    if (e.key === "Enter") { e.preventDefault(); showIt(); }
     else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-      const all = [...document.querySelectorAll("#view-player .side-item")];
+      const all = [...document.querySelectorAll("#view-player .side-item")].filter((x) => x.offsetParent);
       const to = all[all.indexOf(li) + (e.key === "ArrowDown" ? 1 : -1)];
-      if (to) { e.preventDefault(); to.focus(); sidePick = to.dataset.pick; markSidePick(); }
+      if (!to) return;
+      e.preventDefault();
+      const at = all.indexOf(to);
+      to.click();
+      // The sidebar is drawn again: focus the item in the same place.
+      const again = [...document.querySelectorAll("#view-player .side-item")].filter((x) => x.offsetParent)[at];
+      if (again) again.focus();
     }
   });
-  li.addEventListener("contextmenu", (e) => { e.preventDefault(); sidePick = li.dataset.pick; markSidePick(); menu(); });
-  sideDrag(li);
+  if (menu) li.addEventListener("contextmenu", (e) => { e.preventDefault(); menu(); });
 }
 
 function showPlaylist(pl) { lib.selected = { kind: "playlist", id: pl.id }; renderPlayerNav(); renderPlayerContent(); }
@@ -247,37 +310,90 @@ function playRecent(r) { playGame(r.path); }
 function recentMenu(anchor, r) {
   showMenu(anchor, [
     { label: "Play", action: () => playRecent(r) },
-    { label: "Show without playing", action: () => openHiveInPlayer(r.path) },
-    { label: "Add to playlist…", action: async () => {
-      const info = await hiveInfo(r.path);
-      if (info) playlistMenu(anchor, info.tracks.map((t) => trackItem(info, t)));
-    } },
+    { label: "Add to playlist…", action: async () => { const items = await gameItems(r.path); if (items.length) playlistMenu(anchor, items); } },
     { label: "Show in Finder", action: () => reveal(r.path) },
     "-",
     { label: "Remove from Recently opened", action: () => {
       const at = lib.recents.indexOf(r);
       lib.recents = lib.recents.filter((x) => x !== r);
       save("recentHives", lib.recents);
-      renderPlayerNav();
+      renderPlayerContent();
       toast(`Removed ${r.title} from Recently opened`, false, 6000, { label: "Undo", run: () => {
         lib.recents.splice(Math.min(at, lib.recents.length), 0, r);
         save("recentHives", lib.recents);
-        renderPlayerNav();
+        renderPlayerContent();
       } });
     } },
   ]);
 }
 
-// Dragging in the sidebar (with the mouse: the web view's own drag and drop belongs to
-// the app's file dropping). A game onto a playlist adds its tracks; a playlist onto
-// another playlist moves it there.
+// Every track of a game (a .hive, a .chd, or a multi-disc game's .m3u: every disc's).
+async function gameItems(path) {
+  const e = typeof library !== "undefined" && library.entries ? library.entries.find((x) => x.path === path) : null;
+  const files = e && e.discs && e.discs.length ? e.discs : /\.m3u$/i.test(path) ? await playlistDiscs(path) : [path];
+  const items = [];
+  for (const f of files) {
+    const info = await hiveInfo(f);
+    if (info) items.push(...info.tracks.map((t) => trackItem(info, t)));
+  }
+  return items;
+}
+
+// Dragging something onto a playlist in the sidebar adds its tracks there. `getItems`
+// may take a moment (a game's tracks are read when it's dropped). With the mouse: the
+// web view's own drag and drop belongs to the app's file dropping.
+function dragToPlaylist(node, label, getItems, after) {
+  node.addEventListener("mousedown", (e) => {
+    if (e.button !== 0 || e.shiftKey || e.metaKey || e.ctrlKey || e.target.closest("button:not(.drag-ok), input, a")) return;
+    const x0 = e.clientX, y0 = e.clientY;
+    let ghost = null, target = null;
+    const clear = () => document.querySelectorAll("#playlist-nav .drop-into").forEach((x) => x.classList.remove("drop-into"));
+    const move = (m) => {
+      if (!ghost) {
+        if (Math.abs(m.clientX - x0) + Math.abs(m.clientY - y0) < 6) return;
+        ghost = el("div", "side-ghost", typeof label === "function" ? label() : label);
+        document.body.append(ghost);
+        document.body.classList.add("side-dragging");
+      }
+      m.preventDefault();
+      ghost.style.left = `${m.clientX + 12}px`;
+      ghost.style.top = `${m.clientY + 6}px`;
+      clear();
+      const over = document.elementFromPoint(m.clientX, m.clientY);
+      target = over && over.closest("#playlist-nav .side-item[data-playlist]");
+      if (target) target.classList.add("drop-into");
+    };
+    const up = async () => {
+      document.removeEventListener("mousemove", move);
+      document.removeEventListener("mouseup", up);
+      if (!ghost) return;
+      ghost.remove();
+      document.body.classList.remove("side-dragging");
+      clear();
+      node.dataset.dragged = "1";
+      setTimeout(() => delete node.dataset.dragged, 0);
+      if (after) after();
+      const pl = target && playlistById(target.dataset.playlist);
+      if (!pl) return;
+      const items = await getItems();
+      if (!items.length) return;
+      const n = addToPlaylist(pl.id, items);
+      toast(n ? `Added ${plural(n, "track")} to ${pl.name}` : `${pl.name} already has ${items.length === 1 ? "that track" : "those tracks"}`, false, 3000);
+      renderPlayerNav();
+      if (lib.selected && lib.selected.kind === "playlist" && lib.selected.id === pl.id) renderPlayerContent();
+    };
+    document.addEventListener("mousemove", move);
+    document.addEventListener("mouseup", up);
+  });
+}
+
+// Dragging a playlist up or down the sidebar moves it there.
 function sideDrag(li) {
   li.addEventListener("mousedown", (e) => {
     if (e.button !== 0 || e.target.closest("button")) return;
     const x0 = e.clientX, y0 = e.clientY;
-    let ghost = null, target = null, after = false;
-    const isGame = !!li.dataset.hive;
-    const clearMarks = () => document.querySelectorAll("#playlist-nav .drop-into, #playlist-nav .drop-above, #playlist-nav .drop-below").forEach((x) => x.classList.remove("drop-into", "drop-above", "drop-below"));
+    let ghost = null, target = null, below = false;
+    const clear = () => document.querySelectorAll("#playlist-nav .drop-above, #playlist-nav .drop-below").forEach((x) => x.classList.remove("drop-above", "drop-below"));
     const move = (m) => {
       if (!ghost) {
         if (Math.abs(m.clientX - x0) + Math.abs(m.clientY - y0) < 6) return;
@@ -287,49 +403,92 @@ function sideDrag(li) {
       }
       ghost.style.left = `${m.clientX + 12}px`;
       ghost.style.top = `${m.clientY + 6}px`;
-      clearMarks();
+      clear();
       const over = document.elementFromPoint(m.clientX, m.clientY);
-      target = over && over.closest("#playlist-nav .side-item");
+      target = over && over.closest("#playlist-nav .side-item[data-playlist]");
       if (target === li) target = null;
       if (!target) return;
-      if (isGame) target.classList.add("drop-into");
-      else {
-        const r = target.getBoundingClientRect();
-        after = m.clientY > r.top + r.height / 2;
-        target.classList.add(after ? "drop-below" : "drop-above");
-      }
+      const r = target.getBoundingClientRect();
+      below = m.clientY > r.top + r.height / 2;
+      target.classList.add(below ? "drop-below" : "drop-above");
     };
-    const up = async () => {
+    const up = () => {
       document.removeEventListener("mousemove", move);
       document.removeEventListener("mouseup", up);
       if (!ghost) return;
       ghost.remove();
       document.body.classList.remove("side-dragging");
-      clearMarks();
+      clear();
       li.dataset.dragged = "1";
       setTimeout(() => delete li.dataset.dragged, 0);
-      if (!target) return;
-      const pl = playlistById(target.dataset.playlist);
-      if (!pl) return;
-      if (isGame) {
-        const info = await hiveInfo(li.dataset.hive);
-        if (!info) return;
-        const n = addToPlaylist(pl.id, info.tracks.map((t) => trackItem(info, t)));
-        toast(n ? `Added ${plural(n, "track")} from ${info.title} to ${pl.name}` : `Every track of ${info.title} is already in ${pl.name}`, false, 3500);
-        renderPlayerNav();
-        if (lib.selected && lib.selected.kind === "playlist" && lib.selected.id === pl.id) renderPlayerContent();
-      } else {
-        const moving = playlistById(li.dataset.playlist);
-        lib.playlists = lib.playlists.filter((x) => x !== moving);
-        const at = lib.playlists.indexOf(pl) + (after ? 1 : 0);
-        lib.playlists.splice(at, 0, moving);
-        savePlaylists();
-        renderPlayerNav();
-      }
+      const to = target && playlistById(target.dataset.playlist);
+      const moving = playlistById(li.dataset.playlist);
+      if (!to || !moving) return;
+      lib.playlists = lib.playlists.filter((x) => x !== moving);
+      lib.playlists.splice(lib.playlists.indexOf(to) + (below ? 1 : 0), 0, moving);
+      savePlaylists();
+      renderPlayerNav();
     };
     document.addEventListener("mousemove", move);
     document.addEventListener("mouseup", up);
   });
+}
+
+// ---------- a playlist's picture ----------
+
+// A playlist's picture: one chosen for it (a game's box art or a picture file), else
+// with all its tracks from one game that game's box art, else the music note.
+function playlistGames(pl) {
+  const seen = new Map();
+  for (const it of pl.items) if (!seen.has(it.hive)) seen.set(it.hive, it);
+  return [...seen.values()];
+}
+function hasEmbeddedArt(path) {
+  const info = lib.hives.get(path);
+  if (info) return hasBoxart(info);
+  const e = typeof library !== "undefined" && library.entries ? library.entries.find((x) => x.path === path || (x.discs || []).includes(path)) : null;
+  return !!(e && e.pictures && e.pictures.includes("boxart"));
+}
+function playlistPicture(box, pl, small) {
+  box.replaceChildren();
+  box.style.backgroundImage = "";
+  box.style.backgroundColor = "";
+  box.classList.remove("has-art");
+  const base = small ? "side-thumb" : "art playlist-art";
+  let pic = pl.art || null;
+  if (!pic && gameNames(pl.items).length === 1) { const it = pl.items[0]; pic = { game: { path: it.hive, system: it.system, title: it.title } }; }
+  if (pic && pic.game) {
+    box.className = `${base} sys-${pic.game.system} pic`;
+    if (small) box.style.backgroundColor = `var(--sys-${pic.game.system}, var(--muted))`;
+    fillGameArt(box, pic.game.system, pic.game.title, pic.game.path, hasEmbeddedArt(pic.game.path));
+  } else if (pic && pic.file) {
+    box.className = `${base} pic`;
+    pictureBlob(pic.file).then((b) => {
+      if (!box.isConnected) return;
+      box.style.backgroundImage = `url("${URL.createObjectURL(b)}")`;
+      box.classList.add("has-art");
+    }).catch(() => { box.innerHTML = NOTE_ICON; });
+  } else {
+    box.className = base;
+    box.innerHTML = NOTE_ICON;
+  }
+}
+function playlistPictureMenu(anchor, pl) {
+  const games = playlistGames(pl);
+  const set = (art) => { pl.art = art; savePlaylists(); renderPlayerNav(); renderPlayerContent(); };
+  showMenu(anchor, [
+    { label: "Use a game's box art…", disabled: !games.length, action: () => showMenu(anchor, games.slice(0, 30).map((it) => ({
+      label: gameNames([it])[0] || it.title,
+      action: () => set({ game: { path: it.hive, system: it.system, title: it.title } }),
+    }))) },
+    { label: "Choose a picture…", action: async () => {
+      const path = await T.dialog.open({ title: `A picture for ${pl.name}`, filters: [{ name: "Pictures", extensions: ["png", "jpg", "jpeg", "webp", "gif"] }] });
+      if (path) set({ file: path });
+    } },
+    "-",
+    { label: "Use the music note", disabled: !!(pl.art && pl.art.none), action: () => set({ none: true }) },
+    { label: "Back to the automatic picture", disabled: !pl.art, action: () => set(null) },
+  ]);
 }
 
 // A playlist's menu: the same from its ⋯ button, a right-click in the sidebar, or the
@@ -337,7 +496,6 @@ function sideDrag(li) {
 function playlistNavMenu(anchor, pl) {
   const entries = [
     { label: "Play", disabled: !pl.items.length, action: () => playPlaylist(pl) },
-    { label: "Show without playing", action: () => showPlaylist(pl) },
     { label: "Rename…", action: async () => {
       const name = await askText("Rename playlist", pl.name);
       if (name) { pl.name = name; savePlaylists(); renderPlayerNav(); renderPlayerContent(); }
@@ -391,7 +549,7 @@ function searchView(q) {
   for (const info of lib.hives.values()) for (const t of info.tracks) add(trackItem(info, t));
   if (!games.size && !tracks.length) {
     const none = el("div", "empty-state");
-    none.append(el("p", null, "Nothing matches. Only games you've opened are searched by track; the Library is searched by name."));
+    none.append(el("p", null, "Nothing matches. Only games you've opened are searched by track; every other game by name."));
     const clear = el("button", null, "Clear the search");
     clear.addEventListener("click", () => { $("player-search").value = ""; endSearch(); });
     none.append(clear);
@@ -417,7 +575,7 @@ function searchView(q) {
   return v;
 }
 function endSearch() {
-  if (lib.selected && lib.selected.kind === "search") lib.selected = beforeSearch || { kind: "home" };
+  if (lib.selected && lib.selected.kind === "search") lib.selected = beforeSearch || null;
   beforeSearch = null;
   renderPlayerNav();
   renderPlayerContent();
@@ -436,6 +594,17 @@ $("player-search").addEventListener("keydown", (e) => {
 });
 
 // ---------- the Player's main area ----------
+
+// The discs of one game count as one game (by the name without "(Disc N)").
+const gameKey = (path) => baseName(path).replace(/\.[^.]+$/, "").replace(/\s*[([](disc|disk|cd)\s*\d+[)\]]/i, "").trim().toLowerCase();
+
+// Shuffle on, and play from a random track. The icon is the playback bar's own.
+const SHUFFLE_ICON = () => ($("tp-shuffle") ? $("tp-shuffle").innerHTML : "⤮");
+function shufflePlay(items, context) {
+  if (!items.length) return;
+  if (!settings.shuffle) toggleShuffle();
+  play(items, Math.floor(Math.random() * items.length), context);
+}
 
 // The name with a round Play button before it.
 function titleRow(name, onPlay) {
@@ -474,11 +643,18 @@ function infoPanes(title, rows) {
   return box;
 }
 
+// The game whose page is on screen: opened by itself, or in the column browser's pane.
+function shownGame() {
+  const sel = lib.selected;
+  if (sel && sel.kind === "hive") return sel.path;
+  return paneGame && document.querySelector(".tpane .hive-view") ? paneGame : null;
+}
+
 function renderNowPane() {
   const pane = $("now-pane");
   if (!pane) return;
   const it = player.current();
-  const shown = lib.selected && lib.selected.kind === "hive" ? lib.selected.path : null;
+  const shown = shownGame();
   const key = it ? `${it.hive}#${it.number}|${trackName(it)}|${shown}` : "none";
   if (pane.dataset.key !== key) {
     pane.dataset.key = key;
@@ -511,26 +687,372 @@ function renderNowPane() {
 function viewTop(...parts) { const top = el("div", "view-top"); top.append(...parts); return top; }
 
 let shownBefore = null;
+const colScroll = {};
 function renderPlayerContent() {
   const box = $("player-content");
   const focused = document.activeElement && document.activeElement.closest && document.activeElement.closest(".track");
   const focusIndex = focused ? [...focused.parentNode.children].indexOf(focused) : -1;
-  box.replaceChildren();
-  const sel = lib.selected || { kind: "home" };
+  const sel = playerSel();
   // Something else to show starts at its top; the same thing redrawn keeps its place.
-  const shown = `${sel.kind}:${sel.path || sel.id || sel.q || ""}`;
-  if (shown !== shownBefore) box.scrollTop = 0;
+  const shown = `${sel.kind}:${sel.path || sel.id || sel.q || sel.sys || ""}`;
+  const keep = shown === shownBefore ? box.scrollTop : 0;
+  for (const l of box.querySelectorAll(".bcol-list")) colScroll[l.dataset.key] = l.scrollTop;
+  if (shown !== shownBefore) for (const k of Object.keys(colScroll)) if (k !== "systems") delete colScroll[k];
+  box.replaceChildren();
   shownBefore = shown;
   if (sel.kind === "hive" && lib.hives.has(sel.path)) box.append(hiveView(lib.hives.get(sel.path)));
   else if (sel.kind === "playlist" && playlistById(sel.id)) box.append(playlistView(playlistById(sel.id)));
   else if (sel.kind === "search") box.append(searchView(sel.q));
+  else if (sel.kind === "recent" || sel.kind === "systems" || sel.kind === "games") box.append(collectionView(sel.kind));
   else box.append(homeView());
-  // markChosen ran before the list was on screen: show (or hide) the bar now.
-  renderTrackBar(box.querySelector(".tracks"));
+  // The column browser fills the page, and each column scrolls on its own (kept in place
+  // when it's drawn again).
+  box.classList.toggle("filling", !!box.querySelector(".fills"));
+  for (const l of box.querySelectorAll(".bcol-list")) if (colScroll[l.dataset.key]) l.scrollTop = colScroll[l.dataset.key];
+  box.scrollTop = keep;
   if (focusIndex >= 0) {
     const rows = box.querySelectorAll(".track");
     if (rows[focusIndex]) rows[focusIndex].focus({ preventScroll: true });
   }
+}
+
+// ---------- the Library section: Recently opened, Systems, Games ----------
+
+const libGames = () => (typeof library !== "undefined" && library.entries ? library.entries : []).slice();
+function noLibrary(text) {
+  const e = el("div", "empty-state");
+  e.append(el("p", null, text));
+  const b = el("button", "primary", "Go to Files");
+  b.addEventListener("click", () => showView("library"));
+  e.append(b);
+  return e;
+}
+
+// How each view shows: as a grid of box art, a list, or columns (systems › games ›
+// tracks); its order; whether games are grouped by system; the size of the grid's tiles.
+const VIEW_DEFAULTS = {
+  recent: { as: "grid", sort: "opened", group: false, size: 150 },
+  systems: { as: "columns", sort: "name", group: true, size: 150 },
+  games: { as: "grid", sort: "name", group: false, size: 150 },
+  playlist: { as: "list", size: 150 },
+};
+function viewOpts(kind) { return { ...VIEW_DEFAULTS[kind], ...((settings.playerViews || {})[kind] || {}) }; }
+function setViewOpt(kind, key, value, redraw = true) {
+  saveSetting("playerViews", { ...(settings.playerViews || {}), [kind]: { ...viewOpts(kind), [key]: value } });
+  if (redraw) renderPlayerContent();
+}
+
+// A game from the library (or a recently opened one) with what's known about it.
+function gameRecord(r) {
+  const e = libGames().find((x) => x.path === r.path);
+  if (e) return e;
+  const info = lib.hives.get(r.path);
+  return { path: r.path, title: r.title, system: r.system, tracks: info ? info.tracks.length : 0, seconds: info ? info.seconds : 0, modified: 0, pictures: info && hasBoxart(info) ? ["boxart"] : [] };
+}
+const playedAt = (g) => Math.max(lib.lastPlayed[g.path] || 0, ...(g.discs || []).map((d) => lib.lastPlayed[d] || 0));
+const byName = (a, b) => a.title.localeCompare(b.title, undefined, { sensitivity: "base", numeric: true });
+const GAME_SORTS = {
+  opened: { label: "Recently opened", cmp: () => 0 },
+  name: { label: "Name", cmp: byName },
+  system: { label: "System", cmp: (a, b) => SYSTEM_ORDER.indexOf(a.system) - SYSTEM_ORDER.indexOf(b.system) },
+  tracks: { label: "Most tracks", cmp: (a, b) => (b.tracks || 0) - (a.tracks || 0) },
+  length: { label: "Longest music", cmp: (a, b) => (b.seconds || 0) - (a.seconds || 0) },
+  added: { label: "Newest", cmp: (a, b) => (b.modified || 0) - (a.modified || 0) },
+  played: { label: "Recently played", cmp: (a, b) => playedAt(b) - playedAt(a) },
+};
+function sortGames(games, sort) {
+  const s = GAME_SORTS[sort] || GAME_SORTS.name;
+  return games.map((g, i) => [g, i]).sort(([a, i], [b, j]) => s.cmp(a, b) || (sort === "opened" ? i - j : byName(a, b))).map(([g]) => g);
+}
+function collectionGames(kind, sys) {
+  let games = kind === "recent" ? lib.recents.map(gameRecord) : libGames();
+  if (sys && sys !== "all") games = games.filter((g) => g.system === sys);
+  return games;
+}
+
+// The bar at the top of a view: its name, and how it shows.
+const VIEW_AS = [["grid", "Grid", GRID_ICON], ["list", "List", '<svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></svg>'], ["columns", "Columns", '<svg viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="14" rx="2" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M9.5 5v14M14.5 5v14" stroke="currentColor" stroke-width="1.7"/></svg>']];
+function viewBar(kind, title, sub, { modes = ["grid", "list", "columns"], sorts = null, group = false } = {}) {
+  const o = viewOpts(kind);
+  const bar = el("div", "view-bar");
+  const t = el("div", "view-bar-title");
+  if (title) t.append(el("h2", "page-title", title));
+  if (sub) t.append(el("span", "muted small", sub));
+  bar.append(t);
+  const tools = el("div", "view-bar-tools");
+  if (o.as === "grid") {
+    const size = el("input", "tile-size");
+    size.type = "range"; size.min = "110"; size.max = "260"; size.step = "10"; size.value = String(o.size);
+    size.title = "The size of the box art";
+    size.setAttribute("aria-label", "The size of the box art");
+    size.addEventListener("input", () => document.querySelectorAll("#player-content .game-tiles").forEach((g) => g.style.setProperty("--tile", `${size.value}px`)));
+    size.addEventListener("change", () => setViewOpt(kind, "size", Number(size.value), false));
+    tools.append(size);
+  }
+  if (group && o.as !== "columns") {
+    const g = el("button", "toggle small", "By system");
+    g.setAttribute("aria-pressed", String(!!o.group));
+    g.title = "A heading for each system";
+    g.addEventListener("click", () => setViewOpt(kind, "group", !o.group));
+    tools.append(g);
+  }
+  if (sorts) {
+    const sel = el("select", "select small-select");
+    sel.setAttribute("aria-label", "Order");
+    sel.title = "Order";
+    for (const k of sorts) { const op = el("option", null, `Sort: ${GAME_SORTS[k].label}`); op.value = k; sel.append(op); }
+    sel.value = sorts.includes(o.sort) ? o.sort : sorts[0];
+    sel.addEventListener("change", () => setViewOpt(kind, "sort", sel.value));
+    tools.append(sel);
+  }
+  const seg = el("span", "seg view-as");
+  seg.setAttribute("role", "group");
+  seg.setAttribute("aria-label", "Show as");
+  for (const [m, label, icon] of VIEW_AS.filter(([m]) => modes.includes(m))) {
+    const b = el("button", `small${o.as === m ? " on" : ""}`);
+    b.innerHTML = icon;
+    b.append(el("span", null, label));
+    b.title = `Show as ${label.toLowerCase()}`;
+    b.setAttribute("aria-pressed", String(o.as === m));
+    b.addEventListener("click", () => setViewOpt(kind, "as", m));
+    seg.append(b);
+  }
+  tools.append(seg);
+  bar.append(tools);
+  return bar;
+}
+
+// A game as a tile of box art: a click opens it, the play button on the art plays it,
+// a right-click has its menu, and it can be dragged onto a playlist.
+function gameTile(g, menu, onOpen) {
+  const t = el("div", "game-tile");
+  t.tabIndex = 0;
+  t.title = g.path;
+  const art = el("div", `tile-cover art sys-${g.system}`);
+  const stand = el("div", "card-stand");
+  stand.append(systemBadge(g.system), el("div", "card-stand-name", g.title));
+  art.append(stand);
+  lazyArt(art, g.system, g.title, g.path, g.pictures ? g.pictures.includes("boxart") : hasEmbeddedArt(g.path));
+  const playB = el("button", "card-play");
+  playB.innerHTML = PLAY_ICON;
+  playB.title = "Play";
+  playB.setAttribute("aria-label", `Play ${g.title}`);
+  playB.tabIndex = -1;
+  playB.addEventListener("click", (e) => { e.stopPropagation(); playGame(g.path); });
+  art.append(playB);
+  t.append(art, el("div", "tile-title", g.title), el("div", "tile-sub muted small", [SYSTEMS[g.system] || "", g.tracks ? plural(g.tracks, "track") : ""].filter(Boolean).join(" · ")));
+  const open = onOpen || (() => openHiveInPlayer(g.path));
+  t.addEventListener("click", (e) => { if (!t.dataset.dragged && !e.target.closest("button")) open(); });
+  t.addEventListener("keydown", (e) => { if (e.key === "Enter") open(); });
+  t.addEventListener("contextmenu", (e) => { e.preventDefault(); menu(t); });
+  dragToPlaylist(t, g.title, () => gameItems(g.path));
+  return t;
+}
+// The same game as a row of a list.
+function gameRow(g, menu, onOpen, on) {
+  const r = el("div", `game-row${on ? " on" : ""}`);
+  r.tabIndex = 0;
+  r.title = g.path;
+  r.dataset.path = g.path;
+  const art = el("div", `game-row-art art sys-${g.system}`);
+  lazyArt(art, g.system, g.title, g.path, g.pictures ? g.pictures.includes("boxart") : hasEmbeddedArt(g.path));
+  const playB = el("button", "game-row-play");
+  playB.innerHTML = PLAY_ICON;
+  playB.title = "Play";
+  playB.setAttribute("aria-label", `Play ${g.title}`);
+  playB.tabIndex = -1;
+  playB.addEventListener("click", (e) => { e.stopPropagation(); playGame(g.path); });
+  art.append(playB);
+  const name = el("div", "game-row-name");
+  name.append(el("div", "game-row-title", g.title), el("div", "muted small", [SYSTEMS[g.system] || "", g.tracks ? plural(g.tracks, "track") : "no music", g.tracks ? duration(g.seconds) : ""].filter(Boolean).join(" · ")));
+  r.append(art, name);
+  const open = onOpen || (() => openHiveInPlayer(g.path));
+  r.addEventListener("click", (e) => { if (!r.dataset.dragged && !e.target.closest("button")) open(); });
+  r.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") open();
+    else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      const to = e.key === "ArrowDown" ? r.nextElementSibling : r.previousElementSibling;
+      if (to && to.classList.contains("game-row")) { e.preventDefault(); to.focus(); if (onOpen) to.click(); }
+    }
+  });
+  r.addEventListener("contextmenu", (e) => { e.preventDefault(); menu(r); });
+  dragToPlaylist(r, g.title, () => gameItems(g.path));
+  return r;
+}
+function gameMenu(anchor, g) {
+  showMenu(anchor, [
+    { label: "Play", action: () => playGame(g.path) },
+    { label: "Open", action: () => openHiveInPlayer(g.path) },
+    { label: "Add to playlist…", action: async () => { const items = await gameItems(g.path); if (items.length) playlistMenu(anchor, items); } },
+    { label: "Show in Files", action: () => showInLibrary(g.path) },
+    { label: "Show in Finder", action: () => reveal(g.path) },
+  ]);
+}
+
+// Games as a grid or a list, grouped by system or not.
+function gameCollection(games, o, menuFor, group) {
+  const box = el("div", "game-collection");
+  const draw = (into, list) => {
+    if (o.as === "list") { const l = el("div", "game-list"); for (const g of list) l.append(gameRow(g, (a) => menuFor(a, g))); into.append(l); }
+    else { const grid = el("div", "game-tiles"); grid.style.setProperty("--tile", `${o.size}px`); for (const g of list) grid.append(gameTile(g, (a) => menuFor(a, g))); into.append(grid); }
+  };
+  if (!group) { draw(box, games); return box; }
+  for (const sys of SYSTEM_ORDER) {
+    const list = games.filter((g) => g.system === sys);
+    if (!list.length) continue;
+    const h = el("h3", "section-title");
+    h.append(systemBadge(sys), ` ${plural(list.length, "game")}`);
+    box.append(h);
+    draw(box, list);
+  }
+  return box;
+}
+
+const SORTS_FOR = { recent: ["opened", "played", "name", "system", "tracks", "length"], systems: ["name", "played", "added", "tracks", "length"], games: ["name", "system", "played", "added", "tracks", "length"] };
+const VIEW_TITLES = { recent: "Recently opened", systems: "Systems", games: "Games" };
+function collectionView(kind) {
+  const sel = playerSel();
+  const o = viewOpts(kind);
+  const v = el("div", "section-view");
+  const all = collectionGames(kind, "all");
+  if (!all.length) {
+    v.append(viewBar(kind, VIEW_TITLES[kind], "", { modes: [] }));
+    if (kind === "recent") {
+      const e = el("div", "empty-state");
+      e.append(el("p", null, "The games you open show up here."));
+      const b = el("button", "primary", "Open Hive…");
+      b.addEventListener("click", chooseHive);
+      e.append(b);
+      v.append(e);
+    } else v.append(noLibrary("The games in your library folders show up here."));
+    return v;
+  }
+  v.append(viewBar(kind, VIEW_TITLES[kind], plural(all.length, "game"), { sorts: SORTS_FOR[kind], group: kind !== "systems" }));
+  const menuFor = kind === "recent" ? (a, g) => recentMenu(a, lib.recents.find((r) => r.path === g.path) || g) : gameMenu;
+  if (o.as === "columns") { v.classList.add("fills"); v.append(columnsBrowser(kind, sel, menuFor)); return v; }
+  // Systems as a grid or list: every game, under its system's heading.
+  v.append(gameCollection(sortGames(all, o.sort), o, menuFor, kind === "systems" || o.group));
+  return v;
+}
+
+// ---------- the column browser: systems › games › tracks ----------
+
+const COL_WIDTHS = { systems: 170, games: 240 };
+function colWidth(key) { return (settings.colWidths || {})[key] || COL_WIDTHS[key]; }
+function colFolded(key) { return !!(settings.colFolded || {})[key]; }
+function setFolded(key, on) { saveSetting("colFolded", { ...(settings.colFolded || {}), [key]: on }); renderPlayerContent(); }
+
+function columnsBrowser(kind, sel, menuFor) {
+  const b = el("div", "col-browser");
+  const sys = kind === "systems" ? sel.sys || "all" : "all";
+  if (kind === "systems") {
+    const all = libGames();
+    const systems = [["all", "All systems", all.length], ...SYSTEM_ORDER.map((k) => [k, SYSTEMS[k], all.filter((g) => g.system === k).length]).filter(([, , n]) => n)];
+    b.append(browserColumn("systems", "Systems", sys === "all" ? "All" : SYSTEMS[sys], (list) => {
+      for (const [k, label, n] of systems) {
+        const li = el("li", `bcol-item${k === sys ? " on" : ""}`);
+        li.tabIndex = 0;
+        li.append(el("span", null, label), el("span", "bcol-count", String(n)));
+        const pick = () => { lib.selected = { kind: "systems", sys: k }; saveSetting("lastSystem", k); renderPlayerContent(); const on = document.querySelector('.bcol[data-key="systems"] .bcol-item.on'); if (on) on.focus({ preventScroll: true }); };
+        li.addEventListener("click", () => { if (!li.dataset.dragged) pick(); });
+        li.addEventListener("keydown", (e) => {
+          if (e.key === "Enter") pick();
+          else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+            const to = e.key === "ArrowDown" ? li.nextElementSibling : li.previousElementSibling;
+            if (to) { e.preventDefault(); to.click(); }
+          }
+        });
+        const games = k === "all" ? all : all.filter((g) => g.system === k);
+        dragToPlaylist(li, label, async () => (await Promise.all(games.map((g) => gameItems(g.path)))).flat());
+        list.append(li);
+      }
+    }));
+  }
+  const games = sortGames(collectionGames(kind, sys), viewOpts(kind).sort);
+  const chosen = games.find((g) => g.path === sel.game) || games[0];
+  b.append(browserColumn("games", "Games", chosen ? chosen.title : "", (list) => {
+    for (const g of games) {
+      const row = gameRow(g, (a) => menuFor(a, g), () => {
+        lib.selected = { ...playerSel(), game: g.path };
+        renderPlayerContent();
+        const on = document.querySelector('.bcol[data-key="games"] .game-row.on');
+        if (on) on.focus({ preventScroll: true });
+      }, chosen && g.path === chosen.path);
+      list.append(row);
+    }
+  }));
+  b.append(tracksPane(chosen));
+  return b;
+}
+
+function browserColumn(key, title, where, fill) {
+  if (colFolded(key)) {
+    const strip = el("button", "col-strip");
+    strip.title = `Show the ${title.toLowerCase()}`;
+    strip.setAttribute("aria-label", strip.title);
+    strip.innerHTML = `<span class="col-strip-chev">${CHEVRON}</span>`;
+    strip.append(el("span", "col-strip-text", where ? `${title} · ${where}` : title));
+    strip.addEventListener("click", () => setFolded(key, false));
+    return strip;
+  }
+  const col = el("section", "bcol");
+  col.dataset.key = key;
+  col.style.width = `${colWidth(key)}px`;
+  const head = el("div", "bcol-head");
+  head.append(el("span", null, title));
+  const fold = iconButton(`Fold the ${title.toLowerCase()} up`, "‹", () => setFolded(key, true));
+  fold.classList.add("bcol-fold");
+  head.append(fold);
+  const list = el("ul", "bcol-list");
+  list.dataset.key = key;
+  fill(list);
+  // Drag the edge to make the column wider or narrower; a double-click puts it back.
+  const grip = el("div", "bcol-grip");
+  grip.title = "Drag to resize; double-click for the usual width";
+  grip.addEventListener("mousedown", (e) => {
+    e.preventDefault();
+    const x0 = e.clientX, w0 = col.offsetWidth;
+    document.body.classList.add("resizing");
+    const move = (m) => { col.style.width = `${Math.max(120, Math.min(480, w0 + m.clientX - x0))}px`; };
+    const up = () => {
+      document.removeEventListener("mousemove", move);
+      document.removeEventListener("mouseup", up);
+      document.body.classList.remove("resizing");
+      saveSetting("colWidths", { ...(settings.colWidths || {}), [key]: col.offsetWidth });
+    };
+    document.addEventListener("mousemove", move);
+    document.addEventListener("mouseup", up);
+  });
+  grip.addEventListener("dblclick", () => {
+    const w = { ...(settings.colWidths || {}) };
+    delete w[key];
+    saveSetting("colWidths", w);
+    col.style.width = `${COL_WIDTHS[key]}px`;
+  });
+  col.append(head, list, grip);
+  return col;
+}
+
+// The right pane: the chosen game's own page (its box art, buttons, the two info panes
+// and its tracks), the same one a game opened by itself shows. A multi-disc game shows
+// its first disc.
+let paneGame = null; // the file the column browser's right pane shows
+function tracksPane(g) {
+  const pane = el("section", "tpane");
+  paneGame = null;
+  if (!g) { pane.append(el("p", "muted pad", "No games here.")); return pane; }
+  pane.append(el("p", "muted small pad", "Opening…"));
+  (async () => {
+    const file = g.discs && g.discs.length ? g.discs[0] : /\.m3u$/i.test(g.path) ? (await playlistDiscs(g.path))[0] : g.path;
+    const info = file && (await hiveInfo(file));
+    if (!pane.isConnected) return;
+    if (!info) { pane.replaceChildren(el("p", "muted pad", `Can't open ${g.title}.`)); return; }
+    paneGame = file;
+    pane.replaceChildren(hiveView(info));
+    // Checked once it has been shown for a moment (not while ↑/↓ runs past it).
+    setTimeout(() => { if (paneGame === file && pane.isConnected) checkHive(file); }, 700);
+  })();
+  return pane;
 }
 
 function homeView() {
@@ -583,7 +1105,9 @@ function hiveView(info) {
   const tools = el("div", "hive-tools");
   const add = labelButton("Playlist", ADD_LIST_ICON, (b) => playlistMenu(b, items), "Add every track to a playlist");
   add.disabled = !info.tracks.length;
-  tools.append(add);
+  const shuf = labelButton("Shuffle", SHUFFLE_ICON(), () => shufflePlay(items, { kind: "hive", path: info.path }), "Play in a random order");
+  shuf.disabled = !info.tracks.length;
+  tools.append(add, shuf);
   if (info.kind === "hive") tools.append(labelButton("Extract", EXTRACT_ICON, () => extractDialog(info), "Write the game's files into a folder"));
   tools.append(labelButton("Finder", FOLDER_ICON, () => reveal(info.path), "Show in Finder"));
   tools.append(labelButton("Info", INFO_ICON, () => infoDialog(info.path), "Pictures, game details and everything about this file"));
@@ -630,8 +1154,7 @@ function hiveView(info) {
 
 function renderHiveCheck(path) {
   const chip = $("check-chip");
-  const sel = lib.selected;
-  if (!chip || !sel || sel.kind !== "hive" || sel.path !== path) return;
+  if (!chip || shownGame() !== path) return;
   const c = lib.checks.get(path) || { status: "checking" };
   chip.className = `check-chip ${c.status}`;
   chip.replaceChildren();
@@ -654,7 +1177,11 @@ function renderHiveCheck(path) {
 const trackSel = { key: "", set: new Set(), anchor: -1 };
 const ctxKey = (c) => (c ? `${c.kind}:${c.path || c.id || ""}` : "");
 function chosenTracks(context) {
-  if (trackSel.key !== ctxKey(context)) { trackSel.key = ctxKey(context); trackSel.set.clear(); trackSel.anchor = -1; }
+  if (trackSel.key !== ctxKey(context)) {
+    trackSel.key = ctxKey(context); trackSel.set.clear(); trackSel.anchor = -1;
+    // Choosing in another list (Systems shows one per game) lets go in the others.
+    document.querySelectorAll("#player-content .track.chosen").forEach((x) => { x.classList.remove("chosen"); x.setAttribute("aria-selected", "false"); });
+  }
   return trackSel.set;
 }
 function markChosen(list) {
@@ -662,38 +1189,16 @@ function markChosen(list) {
     li.classList.toggle("chosen", trackSel.set.has(i));
     li.setAttribute("aria-selected", String(trackSel.set.has(i)));
   });
-  renderTrackBar(list);
 }
 
 // The bar of chosen tracks, as the Library has for chosen games: how many, and what
 // to do with them.
-function renderTrackBar(list) {
-  const bar = $("player-selbar");
-  const t = list && list.isConnected && list.trackInfo;
-  const idx = t && trackSel.key === ctxKey(t.context) ? [...trackSel.set].sort((a, b) => a - b).filter((j) => j < t.items.length) : [];
-  bar.classList.toggle("hidden", !idx.length);
-  if (currentView === "player") document.body.classList.toggle("has-selbar", !!idx.length);
-  if (!idx.length) return;
-  const its = idx.map((j) => t.items[j]);
-  const secs = its.reduce((s, it) => s + (it.seconds || 0), 0);
-  $("player-selcount").textContent = idx.length === 1 ? `${trackName(its[0])} · ${duration(secs)}` : `${plural(idx.length, "track")} chosen · ${duration(secs)}`;
-  $("player-selhint").textContent = idx.length === 1 ? "⌘-click or Shift-click to choose more" : "⌘-click to add or remove one";
-  const acts = $("player-selactions");
-  acts.replaceChildren();
-  const btn = (text, cls, run) => { const b = el("button", `small${cls ? ` ${cls}` : ""}`, text); b.addEventListener("click", (e) => { e.stopPropagation(); run(b); }); acts.append(b); return b; };
-  btn("Play", "primary", () => (idx.length === 1 ? play(t.items, idx[0], t.context) : play(its, 0, { kind: "chosen", id: Date.now() })));
-  btn("Add to playlist…", null, (b) => showMenu(b, playlistEntries(its, t.editable ? t.context.id : null)));
-  if (t.editable) btn("Remove", null, () => removeTracks(t.context.id, idx));
-  const clear = btn("Clear", null, () => { trackSel.set.clear(); trackSel.anchor = -1; markChosen(list); });
-  clear.title = "Esc";
-}
 // A click on empty space lets the chosen tracks go, as in the Library.
 $("player-content").addEventListener("click", (e) => {
-  if (e.target.closest(".track, button, a, input, select, label, summary, .sel-bar, #menu") || !trackSel.set.size) return;
+  if (e.target.closest(".track, button, a, input, select, label, summary, #menu") || !trackSel.set.size) return;
   trackSel.set.clear();
   trackSel.anchor = -1;
-  const list = $("player-content").querySelector(".tracks");
-  if (list) markChosen(list); else renderTrackBar(null);
+  $("player-content").querySelectorAll(".tracks").forEach(markChosen);
 });
 
 // The menu for track `i`, or for every chosen track when it's one of several.
@@ -763,7 +1268,7 @@ function trackTable(items, context, editable) {
     const label = el("div", null, trackName(it));
     if (named) label.append(el("span", "muted small", `  #${it.number}`));
     name.append(label);
-    if (editable || context.kind === "search") name.append(el("div", "muted small", it.title + (missing ? " · file missing" : "")));
+    if (editable || context.kind === "search" || context.kind === "tracks") name.append(el("div", "muted small", it.title + (missing ? " · file missing" : "")));
     const len = el("div", "track-len");
     len.textContent = duration(it.seconds);
     if (it.loop !== null && it.loop !== undefined) {
@@ -805,6 +1310,10 @@ function trackTable(items, context, editable) {
       }
     });
     if (editable) dragToReorder(li, list, i, context);
+    else dragToPlaylist(li, () => { const n = sel.has(i) ? sel.size : 1; return n > 1 ? plural(n, "track") : trackName(it); }, () => {
+      if (!sel.has(i)) return [it];
+      return [...sel].sort((a, b) => a - b).map((j) => items[j]);
+    }, () => { list.dataset.dragged = "1"; setTimeout(() => delete list.dataset.dragged, 0); });
     list.append(li);
   });
   markChosen(list);
@@ -817,9 +1326,14 @@ function trackTable(items, context, editable) {
 function dragToReorder(li, list, i, context) {
   li.addEventListener("mousedown", (down) => {
     if (down.button !== 0 || down.target.closest("button") || down.shiftKey || down.metaKey || down.ctrlKey) return;
-    let dragging = false, target = -1;
+    let dragging = false, target = -1, side = null;
     const line = el("div", "drop-line");
     const move = (e) => {
+      document.querySelectorAll("#playlist-nav .drop-into").forEach((x) => x.classList.remove("drop-into"));
+      const over = dragging && document.elementFromPoint(e.clientX, e.clientY);
+      side = over && over.closest("#playlist-nav .side-item[data-playlist]");
+      if (side && side.dataset.playlist === context.id) side = null;
+      if (side) side.classList.add("drop-into");
       if (!dragging) {
         if (Math.abs(e.clientY - down.clientY) < 5) return;
         dragging = true;
@@ -851,6 +1365,16 @@ function dragToReorder(li, list, i, context) {
       list.classList.remove("dragging");
       list.dataset.dragged = "1";
       setTimeout(() => delete list.dataset.dragged, 0);
+      document.querySelectorAll("#playlist-nav .drop-into").forEach((x) => x.classList.remove("drop-into"));
+      if (side) {
+        // Dropped on another playlist in the sidebar: added there instead.
+        const pl = playlistById(side.dataset.playlist), from = playlistById(context.id);
+        const its = [...chosenTracks(context)].sort((a, b) => a - b).map((j) => from.items[j]).filter(Boolean);
+        const n = addToPlaylist(pl.id, its);
+        toast(n ? `Added ${plural(n, "track")} to ${pl.name}` : `${pl.name} already has ${its.length === 1 ? "that track" : "those tracks"}`, false, 3000);
+        renderPlayerNav();
+        return;
+      }
       if (target >= 0) moveItems(context.id, [...chosenTracks(context)], target);
     };
     window.addEventListener("mousemove", move);
@@ -861,8 +1385,12 @@ function dragToReorder(li, list, i, context) {
 function playlistView(pl) {
   const v = el("div", "hive-view");
   const head = el("div", "hive-head");
-  const art = el("div", "art playlist-art");
-  art.innerHTML = '<svg viewBox="0 0 24 24"><path d="M9 18V6l10-2v12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><circle cx="6.5" cy="18" r="2.5" fill="currentColor"/><circle cx="16.5" cy="16" r="2.5" fill="currentColor"/></svg>';
+  const art = el("button", "art playlist-art");
+  playlistPicture(art, pl, false);
+  art.classList.add("clickable");
+  art.title = "Change this playlist's picture";
+  art.setAttribute("aria-label", `Change ${pl.name}'s picture`);
+  art.addEventListener("click", (e) => { e.stopPropagation(); playlistPictureMenu(art, pl); });
   const titles = el("div", "hive-titles");
   titles.append(el("div", "eyebrow", "Playlist"));
   titles.append(titleRow(pl.name, pl.items.length ? () => play(pl.items, 0, { kind: "playlist", id: pl.id }) : null));
@@ -879,7 +1407,9 @@ function playlistView(pl) {
     if (name) { pl.name = name; savePlaylists(); renderPlayerNav(); renderPlayerContent(); }
   }, "Rename this playlist");
   const more = labelButton("More", MORE_ICON, (b) => playlistNavMenu(b, pl), "Everything for this playlist");
-  tools.append(exp, clear, rename, more);
+  const shuf = labelButton("Shuffle", SHUFFLE_ICON(), () => shufflePlay(pl.items, { kind: "playlist", id: pl.id }), "Play in a random order");
+  shuf.disabled = !pl.items.length;
+  tools.append(shuf, exp, clear, rename, more);
   titles.append(tools);
   head.append(art, titles);
   head.append(infoPanes("This playlist", [
@@ -890,12 +1420,40 @@ function playlistView(pl) {
   ]));
   v.append(viewTop(head));
 
-  if (pl.items.length) v.append(trackTable(pl.items, { kind: "playlist", id: pl.id }, true));
-  else {
+  if (pl.items.length) {
+    // As a list of tracks, or as a grid of its games (a click on one shows its tracks here).
+    const o = viewOpts("playlist");
+    v.append(viewBar("playlist", "", "", { modes: ["grid", "list"] }));
+    if (o.as === "grid") {
+      const groups = new Map();
+      for (const it of pl.items) {
+        const key = gameKey(it.hive);
+        if (!groups.has(key)) groups.set(key, { path: it.hive, title: it.title, system: it.system, tracks: 0, seconds: 0, pictures: hasEmbeddedArt(it.hive) ? ["boxart"] : [], items: [] });
+        const g = groups.get(key);
+        g.tracks++; g.seconds += it.seconds; g.items.push(it);
+      }
+      const shownGame = groups.get(lib.selected && lib.selected.pgame) || null;
+      const grid = el("div", "game-tiles");
+      grid.style.setProperty("--tile", `${o.size}px`);
+      for (const [key, g] of groups) {
+        const t = gameTile(g, (a) => gameMenu(a, g), () => { lib.selected = { ...lib.selected, pgame: shownGame === g ? null : key }; renderPlayerContent(); });
+        if (shownGame === g) t.classList.add("on");
+        t.querySelector(".card-play").onclick = (e) => { e.stopPropagation(); play(g.items, 0, { kind: "playlist", id: pl.id }); };
+        grid.append(t);
+      }
+      v.append(grid);
+      if (shownGame) {
+        const sub = el("div", "pgame-tracks");
+        sub.append(el("h3", "section-title", `${shownGame.title} · ${plural(shownGame.tracks, "track")} in this playlist`));
+        sub.append(trackTable(shownGame.items, { kind: "pgame", id: `${pl.id}:${lib.selected.pgame}` }, false));
+        v.append(sub);
+      }
+    } else v.append(trackTable(pl.items, { kind: "playlist", id: pl.id }, true));
+  } else {
     const empty = el("div", "empty-state");
-    empty.append(el("p", null, pl.id === MAIN_ID ? "Nothing here yet. Open a .hive, or play a game from the Library." : "Nothing here yet. Add tracks with any game's “Add to playlist” button, or right-click a track."));
+    empty.append(el("p", null, pl.id === MAIN_ID ? "Nothing here yet. Open a .hive, or play a game from Systems or Games." : "Nothing here yet. Add tracks with any game's “Add to playlist” button, or right-click a track."));
     // Like every empty page: one sentence, one button.
-    const lib1 = el("button", "primary", "Go to the Library");
+    const lib1 = el("button", "primary", "Go to Files");
     lib1.addEventListener("click", () => showView("library"));
     empty.append(lib1);
     v.append(empty);
@@ -1281,6 +1839,8 @@ function playFrom(index, pos = 0, ends = 0) {
 // Plays `list` from `index`.
 async function play(list, index, context) {
   if (index < 0 || index >= list.length) return;
+  lib.lastPlayed[list[index].hive] = Date.now();
+  save("lastPlayed", lib.lastPlayed);
   player.list = list.slice();
   player.context = context;
   player.order = makeOrder(index);
@@ -1382,8 +1942,9 @@ async function togglePlay() {
   if (!player.current()) {
     // Nothing chosen yet: play what's on screen.
     const sel = lib.selected || {};
-    if (sel.kind === "hive" && lib.hives.has(sel.path)) {
-      const info = lib.hives.get(sel.path);
+    const shown = shownGame();
+    if (shown && lib.hives.has(shown)) {
+      const info = lib.hives.get(shown);
       play(info.tracks.map((t) => trackItem(info, t)), 0, { kind: "hive", path: info.path });
     } else {
       const pl = sel.kind === "playlist" ? playlistById(sel.id) : playlistById(MAIN_ID);
@@ -1669,6 +2230,8 @@ function mediaSession() {
   $("open-hive").addEventListener("click", chooseHive);
   $("new-hive").addEventListener("click", () => showView("compress"));
   $("new-playlist").addEventListener("click", async () => {
+    // A new playlist shows even when the group is folded up.
+    if (sideClosed.delete("playlists")) { save("sideClosed", [...sideClosed]); markSideGroups(); }
     const pl = await newPlaylist();
     if (pl) { lib.selected = { kind: "playlist", id: pl.id }; renderPlayerNav(); renderPlayerContent(); }
   });
@@ -1737,13 +2300,13 @@ const SHORTCUTS = [
   ["Click, ⌘-click, Shift-click", "Choose one, add or remove one, choose a run (games, tracks, and ticks in Compress)"],
   ["⌘A / Esc", "Choose everything shown / let go"],
   ["Delete", "Remove the chosen tracks from a playlist"],
-  ["Double-click", "Play a track; open a playlist or recent game and play it from the start"],
+  ["Double-click", "Play a track (a click chooses it; a click in the sidebar shows what's clicked)"],
   ["Right-click", "The same menu as the ⋯ button, where you clicked"],
   ["S / R", "Shuffle on or off / change repeat"],
   ["⌘O", "Open a .hive or .chd"],
   ["⌘N", "New Hive (the Compress screen)"],
-  ["⌘F", "Search the music (Player) or the Library"],
-  ["⌘1 – ⌘4", "Music Player, Library, Compress, Settings"],
+  ["⌘F", "Search the music (Player) or Files"],
+  ["⌘1 – ⌘4", "Music Player, Files, Compress, Settings"],
 ];
 
 document.addEventListener("keydown", (e) => {

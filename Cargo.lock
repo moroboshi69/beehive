@@ -299,7 +299,7 @@ checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
 
 [[package]]
 name = "beehive"
-version = "0.2.26"
+version = "0.2.32"
 dependencies = [
  "anyhow",
  "chd",
@@ -318,7 +318,7 @@ dependencies = [
 
 [[package]]
 name = "beehive-gui"
-version = "0.2.26"
+version = "0.2.32"
 dependencies = [
  "anyhow",
  "beehive",

@@ -517,7 +517,7 @@ function historyRow(h) {
   const actions = el("div", "actions");
   // A disc of a multi-disc game: the Library lists its .m3u.
   if (h.format !== "chd") actions.append(iconButton("Play in Beehive", PLAY_ICON, () => openHiveInPlayer(h.output)));
-  actions.append(iconButton("Show in Library", LIBRARY_ICON, () => showInLibrary(h.playlist || h.output)));
+  actions.append(iconButton("Show in Files", LIBRARY_ICON, () => showInLibrary(h.playlist || h.output)));
   actions.append(iconButton("Show in Finder", FOLDER_ICON, () => reveal(h.output)));
   actions.append(iconButton(`Remove from the list (the ${h.format === "chd" ? ".chd" : ".hive"} stays)`, "×", () => removeHistory(h)));
   li.append(actions);
@@ -526,7 +526,7 @@ function historyRow(h) {
     e.preventDefault();
     showMenu(li, [
       { label: "Play in Beehive", disabled: h.format === "chd", action: () => openHiveInPlayer(h.output) },
-      { label: "Show in Library", action: () => showInLibrary(h.playlist || h.output) },
+      { label: "Show in Files", action: () => showInLibrary(h.playlist || h.output) },
       { label: "Show in Finder", action: () => reveal(h.output) },
       "-",
       { label: "Remove from the list", action: () => removeHistory(h) },
