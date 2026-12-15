@@ -7,6 +7,7 @@
 <link rel="stylesheet" href="style.css">
 <link rel="stylesheet" href="bee-scene.css">
 <link rel="stylesheet" href="send-scene.css">
+<link rel="stylesheet" href="dance.css">
 </head>
 <body>
 <header class="bar">
@@ -382,6 +383,10 @@
           <input type="checkbox" id="set-compact">
         </label>
         <label class="setting check-setting">
+          <div class="set-name"><b title="The bee at the top left dances to the music.">Dancing bee</b><button class="info-i" data-short="The bee at the top left dances to the music." data-long="While music plays, the bee in the corner dances to its beat: the faster and louder the music, the wilder he gets, and now and then he goes all out. When the music has been paused a while, he dozes off. He keeps still when your Mac's Reduce motion setting is on."></button></div>
+          <input type="checkbox" id="set-dance">
+        </label>
+        <label class="setting check-setting">
           <div class="set-name"><b title="Start where the music stopped last time.">Resume where you left off</b><button class="info-i" data-short="Start where the music stopped last time." data-long="When Beehive starts, the last track and the place in it are ready in the [[Music Player]]; press {{Space}} to play."></button></div>
           <input type="checkbox" id="set-resume">
         </label>
@@ -469,6 +474,7 @@
 <script src="send-scene.js"></script>
 <script src="info.js"></script>
 <script src="settings.js"></script>
+<script src="dance.js"></script>
 <script src="main.js"></script>
 </body>
 </html>

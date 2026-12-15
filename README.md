@@ -257,6 +257,14 @@ opens.
   game), play/pause, previous/next, ±10 seconds, a scrub bar, shuffle, repeat (off, all,
   one track), a sleep timer and the volume; the Mac's media keys work too. A track that
   loops plays its loop twice and fades out (Settings changes this).
+- **The dancing bee.** While music plays, the bee in the top-left corner dances to its
+  beat. He listens for the tempo and how loud the music is, and picks from 20 moves to
+  match: a gentle bob, sway or moonwalk for slow tunes; bounce, the robot, disco or a conga
+  line for steady beats; glitches, air guitar and going wild for fast, loud music. Now and
+  then, at the loudest moments, he goes all out: a headspin (and a dizzy wobble after it),
+  a helicopter take-off, a melt, a beat drop, or he dances so hard he explodes and snaps
+  back together. When the music has been paused a while, he dozes off. Settings can turn
+  him off, and he keeps still when the Mac's Reduce motion setting is on.
 
 ### Files
 
@@ -323,8 +331,8 @@ opens.
 - **Compressing**: games at once, what to do when a file already exists, pictures in new
   `.hive` files, grouping multi-disc games, moving originals to the Trash, a notification
   when compressing finishes, and a folder to watch.
-- **Music Player**: box art, looping tracks, fade-out, compact lists, resuming where you
-  left off, and what happens when a game's music ends.
+- **Music Player**: box art, looping tracks, fade-out, compact lists, the dancing bee,
+  resuming where you left off, and what happens when a game's music ends.
 - **Updates** and **About**.
 
 The app checks GitHub for a newer release when it starts (Settings can turn this off) and

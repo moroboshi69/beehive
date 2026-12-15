@@ -1,0 +1,212 @@
+/* The dancing bee: the logo at the top left dances to the music (dance.js picks the
+   move and sets --beat to the music's beat). Moves can leave the logo's tile. */
+.dance { position: relative; z-index: 50; pointer-events: none; --beat: .55s; }
+.dz-tile { position: absolute; inset: 0; border-radius: 22%; background: #fff3d6; }
+.dz-crew { position: absolute; inset: 0; }
+.dz-bee { position: absolute; left: -0.63%; top: -3.44%; width: 101.25%; height: 101.25%; overflow: visible; }
+.dz-ghost { display: none; }
+.dance .body, .dance .wl, .dance .wr, .dance .k, .dance .guitar { transform-box: fill-box; transform-origin: 50% 50%; }
+.dance .wl { transform-origin: 100% 50%; }
+.dance .wr { transform-origin: 0% 50%; }
+.dance .lids, .dance .guitar { display: none; }
+.dz-stars, .dz-zz { display: none; }
+.dance.paused *, .dance.paused .dz-tile::after { animation-play-state: paused !important; }
+@media (prefers-reduced-motion: reduce) { .dance * { animation: none !important; } }
+
+/* wings flap on every move unless the move says otherwise */
+.dance.on .wl, .dance.on .wr { animation: dz-flap calc(var(--beat) / 2) linear infinite; }
+@keyframes dz-flap { 0%, 100% { transform: scaleY(1); } 50% { transform: scaleY(.5); } }
+
+/* Gentle bob */
+.dance.m-bob .body { transform-origin: 50% 100%; animation: dz-bob var(--beat) ease-in-out infinite; }
+.dance.m-bob .wl, .dance.m-bob .wr { animation: dz-flap calc(var(--beat) / 2) ease-in-out infinite; }
+@keyframes dz-bob { 0%, 100% { transform: translateY(0); } 20% { transform: translateY(1.2px); } 60% { transform: translateY(-.6px); } }
+
+/* Bounce */
+.dance.m-bounce .body { transform-origin: 50% 100%; animation: dz-bounce var(--beat) cubic-bezier(.3, .7, .4, 1) infinite; }
+@keyframes dz-bounce { 0% { transform: translateY(0) scale(1.12, .86); } 25% { transform: translateY(-3.2px) scale(.94, 1.08); } 55% { transform: translateY(-1px) scale(1, 1); } 100% { transform: translateY(0) scale(1.12, .86); } }
+
+/* Sway */
+.dance.m-sway .body { transform-origin: 50% 90%; animation: dz-sway calc(var(--beat) * 2) ease-in-out infinite; }
+.dance.m-sway .wl { animation: dz-flapL var(--beat) ease-in-out infinite; }
+.dance.m-sway .wr { animation: dz-flapR var(--beat) ease-in-out infinite; }
+@keyframes dz-sway { 0% { transform: rotate(-14deg) translateX(-1px); } 22% { transform: rotate(-2deg) translate(0, -2.5px); } 50% { transform: rotate(14deg) translateX(1px); } 72% { transform: rotate(2deg) translate(0, -.5px); } 100% { transform: rotate(-14deg) translateX(-1px); } }
+@keyframes dz-flapL { 0%, 100% { transform: rotate(0); } 50% { transform: rotate(-25deg); } }
+@keyframes dz-flapR { 0%, 100% { transform: rotate(0); } 50% { transform: rotate(25deg); } }
+
+/* Going wild */
+.dance.m-wild .body { transform-origin: 50% 100%; animation: dz-wild calc(var(--beat) * 8) linear infinite; }
+.dance.m-wild .wl, .dance.m-wild .wr { animation: dz-flap calc(var(--beat) / 3) linear infinite; }
+@keyframes dz-wild {
+  0% { transform: translate(0, 0) scale(1.18, .8) rotate(0); }
+  5% { transform: translate(-2px, -9px) scale(.9, 1.15) rotate(-12deg); }
+  12.5% { transform: translate(0, 0) scale(1.18, .8) rotate(0); }
+  17% { transform: translate(3px, -11px) scale(.9, 1.15) rotate(15deg); }
+  25% { transform: translate(0, 0) scale(1.18, .8) rotate(0); }
+  30% { transform: translate(-4px, -8px) rotate(-18deg); }
+  37.5% { transform: translate(0, 0) scale(1.18, .8); }
+  42% { transform: translate(5px, -10px) rotate(20deg); }
+  50% { transform: translate(0, 0) scale(1.18, .8); }
+  56% { transform: translate(0, -15px) scale(.9, 1.12) rotate(0); }
+  68% { transform: translate(0, -17px) rotate(360deg); }
+  75% { transform: translate(0, 0) scale(1.2, .78) rotate(360deg); }
+  81% { transform: translate(-3px, -8px) rotate(348deg); }
+  87.5% { transform: translate(0, 0) scale(1.18, .8) rotate(360deg); }
+  93% { transform: translate(3px, -9px) rotate(372deg); }
+  100% { transform: translate(0, 0) scale(1.18, .8) rotate(360deg); }
+}
+
+/* Headspin */
+.dance.m-headspin .body { animation: dz-headspin calc(var(--beat) * 8) ease-in-out infinite; }
+@keyframes dz-headspin {
+  0%, 6% { transform: translateY(0) rotate(0); }
+  12% { transform: translateY(-9px) rotate(100deg); }
+  18%, 30%, 42%, 54%, 66%, 78% { transform: translateY(-1px) rotate(180deg) scaleX(1); }
+  24%, 36%, 48%, 60%, 72% { transform: translateY(-1px) rotate(180deg) scaleX(-1); }
+  86% { transform: translateY(-11px) rotate(300deg); }
+  93% { transform: translateY(0) rotate(360deg) scale(1.15, .85); }
+  100% { transform: rotate(360deg); }
+}
+
+/* Dizzy: after a Headspin */
+.dance.m-dizzy .body { transform-origin: 50% 100%; animation: dz-dizzy calc(var(--beat) * 2) ease-in-out infinite; }
+@keyframes dz-dizzy { 0% { transform: rotate(-12deg) translateX(-1px); } 50% { transform: rotate(12deg) translateX(1px); } 100% { transform: rotate(-12deg) translateX(-1px); } }
+.dance.m-dizzy .dz-stars { display: block; position: absolute; left: 50%; top: 1px; width: 0; height: 0; animation: dz-orbit calc(var(--beat) * 2) linear infinite; }
+.dz-stars i { position: absolute; font-style: normal; color: #f0a500; font-size: 7px; line-height: 1; transform: translate(-50%, -50%); }
+.dz-stars i:nth-child(1) { left: -9px; top: 0; }
+.dz-stars i:nth-child(2) { left: 9px; top: 0; }
+.dz-stars i:nth-child(3) { left: 0; top: -4px; }
+@keyframes dz-orbit { 0% { transform: scaleY(.4) rotate(0); } 100% { transform: scaleY(.4) rotate(360deg); } }
+
+/* Kaboom: bursts into pieces and snaps back together */
+.dance.m-kaboom .body { animation: dz-shake calc(var(--beat) * 8) linear infinite; }
+@keyframes dz-shake { 0%, 30% { transform: translate(0, 0); } 4%, 12%, 20%, 28% { transform: translate(-.6px, .3px); } 8%, 16%, 24% { transform: translate(.6px, -.3px); } 31%, 100% { transform: none; } }
+.dance.m-kaboom .k { animation: var(--fly) calc(var(--beat) * 8) cubic-bezier(.2, .7, .3, 1) infinite; }
+.dance.m-kaboom .ka { --fly: dz-fa; } .dance.m-kaboom .kb { --fly: dz-fb; } .dance.m-kaboom .kc { --fly: dz-fc; }
+.dance.m-kaboom .kd { --fly: dz-fd; } .dance.m-kaboom .ke { --fly: dz-fe; } .dance.m-kaboom .kf { --fly: dz-ff; }
+.dance.m-kaboom .wl { animation: dz-fwl calc(var(--beat) * 8) cubic-bezier(.2, .7, .3, 1) infinite; }
+.dance.m-kaboom .wr { animation: dz-fwr calc(var(--beat) * 8) cubic-bezier(.2, .7, .3, 1) infinite; }
+@keyframes dz-fa { 0%, 32% { transform: none; } 44% { transform: translate(1px, -9px) rotate(-60deg); opacity: 1; } 62% { transform: translate(1px, -9px) rotate(-60deg); opacity: 0; } 63% { transform: translate(0, -3px); opacity: 1; } 70%, 100% { transform: none; } }
+@keyframes dz-fb { 0%, 32% { transform: none; } 44% { transform: translate(-3px, -7px) rotate(40deg); opacity: 1; } 62% { transform: translate(-3px, -7px) rotate(40deg); opacity: 0; } 63% { opacity: 1; transform: translate(0, -2px); } 70%, 100% { transform: none; } }
+@keyframes dz-fc { 0%, 32% { transform: none; } 44% { transform: translate(-8px, -2px) rotate(-90deg); opacity: 1; } 62% { transform: translate(-8px, -2px) rotate(-90deg); opacity: 0; } 63% { opacity: 1; transform: translate(-2px, 0); } 70%, 100% { transform: none; } }
+@keyframes dz-fd { 0%, 32% { transform: none; } 44% { transform: translate(8px, -3px) rotate(80deg); opacity: 1; } 62% { transform: translate(8px, -3px) rotate(80deg); opacity: 0; } 63% { opacity: 1; transform: translate(2px, 0); } 70%, 100% { transform: none; } }
+@keyframes dz-fe { 0%, 32% { transform: none; } 44% { transform: translate(-6px, 7px) rotate(-130deg); opacity: 1; } 62% { transform: translate(-6px, 7px) rotate(-130deg); opacity: 0; } 63% { opacity: 1; transform: translate(-1px, 1px); } 70%, 100% { transform: none; } }
+@keyframes dz-ff { 0%, 32% { transform: none; } 44% { transform: translate(7px, 8px) rotate(150deg); opacity: 1; } 62% { transform: translate(7px, 8px) rotate(150deg); opacity: 0; } 63% { opacity: 1; transform: translate(1px, 1px); } 70%, 100% { transform: none; } }
+@keyframes dz-fwl { 0%, 32% { transform: none; } 44% { transform: translate(-10px, -6px) rotate(-200deg); opacity: 1; } 62% { transform: translate(-10px, -6px) rotate(-200deg); opacity: 0; } 63% { opacity: 1; transform: none; } 100% { transform: none; } }
+@keyframes dz-fwr { 0%, 32% { transform: none; } 44% { transform: translate(10px, -6px) rotate(200deg); opacity: 1; } 62% { transform: translate(10px, -6px) rotate(200deg); opacity: 0; } 63% { opacity: 1; transform: none; } 100% { transform: none; } }
+.dance.m-kaboom .dz-tile::after {
+  content: ""; position: absolute; left: 50%; top: 50%; width: 6px; height: 6px; margin: -3px; border-radius: 50%;
+  border: 2px solid #f6b40f; opacity: 0; animation: dz-ring calc(var(--beat) * 8) ease-out infinite;
+}
+@keyframes dz-ring { 0%, 32% { opacity: 0; transform: scale(.2); } 33% { opacity: 1; transform: scale(.4); } 45% { opacity: 0; transform: scale(9); } 100% { opacity: 0; } }
+
+/* Helicopter */
+.dance.m-heli .wl { animation: dz-spinL calc(var(--beat) / 4) linear infinite; }
+.dance.m-heli .wr { animation: dz-spinR calc(var(--beat) / 4) linear infinite; }
+@keyframes dz-spinL { to { transform: rotate(-360deg); } }
+@keyframes dz-spinR { to { transform: rotate(360deg); } }
+.dance.m-heli .body { animation: dz-lift calc(var(--beat) * 8) ease-in-out infinite; }
+@keyframes dz-lift { 0%, 10% { transform: translateY(0); } 20% { transform: translateY(-4px) rotate(-6deg); } 45% { transform: translateY(-34px) rotate(6deg); } 55% { transform: translateY(-38px) rotate(-6deg); } 80% { transform: translateY(-2px); } 85% { transform: translateY(0) scale(1.15, .85); } 92%, 100% { transform: none; } }
+
+/* The Robot */
+.dance.m-robot .body { animation: dz-robot calc(var(--beat) * 4) steps(1) infinite; }
+.dance.m-robot .wl, .dance.m-robot .wr { animation: dz-robowing var(--beat) steps(1) infinite; }
+@keyframes dz-robot { 0% { transform: translate(0, 0) rotate(0); } 12.5% { transform: translate(-2px, 0) rotate(-10deg); } 25% { transform: translate(-2px, -2px) rotate(0); } 37.5% { transform: translate(0, -2px) rotate(10deg); } 50% { transform: translate(2px, 0) rotate(0); } 62.5% { transform: translate(2px, -2px) rotate(-10deg); } 75% { transform: translate(0, -1px) rotate(0); } 87.5% { transform: translate(0, 0) rotate(10deg); } }
+@keyframes dz-robowing { 0% { transform: rotate(0); } 50% { transform: rotate(30deg); } }
+
+/* Moonwalk */
+.dance.m-moon .body { animation: dz-moon calc(var(--beat) * 8) linear infinite; }
+@keyframes dz-moon {
+  0% { transform: translateX(9px) skewX(-8deg); } 10% { transform: translateX(6px) translateY(-1px) skewX(-8deg); } 20% { transform: translateX(3px) skewX(-8deg); }
+  30% { transform: translateX(0) translateY(-1px) skewX(-8deg); } 40% { transform: translateX(-3px) skewX(-8deg); } 48% { transform: translateX(-9px) skewX(-8deg); }
+  50% { transform: translateX(-9px) scaleX(-1) skewX(-8deg); } 60% { transform: translateX(-6px) translateY(-1px) scaleX(-1) skewX(-8deg); } 70% { transform: translateX(-3px) scaleX(-1) skewX(-8deg); }
+  80% { transform: translateX(0) translateY(-1px) scaleX(-1) skewX(-8deg); } 90% { transform: translateX(3px) scaleX(-1) skewX(-8deg); } 98% { transform: translateX(9px) scaleX(-1) skewX(-8deg); }
+  100% { transform: translateX(9px) skewX(-8deg); }
+}
+
+/* Jelly */
+.dance.m-jelly .body { transform-origin: 50% 100%; animation: dz-jelly var(--beat) ease-in-out infinite; }
+@keyframes dz-jelly { 0% { transform: scale(1.25, .75); } 25% { transform: scale(.8, 1.2) skewX(10deg); } 45% { transform: scale(1.1, .9) skewX(-8deg); } 65% { transform: scale(.95, 1.05) skewX(4deg); } 100% { transform: scale(1.25, .75); } }
+
+/* Disco fever */
+.dance.m-disco .body { transform-origin: 50% 100%; animation: dz-bounce var(--beat) cubic-bezier(.3, .7, .4, 1) infinite, dz-hue calc(var(--beat) * 4) steps(4) infinite; }
+.dance.m-disco .dz-tile { animation: dz-tilehue calc(var(--beat) * 4) steps(4) infinite; }
+@keyframes dz-hue { 0% { filter: hue-rotate(0); } 100% { filter: hue-rotate(360deg); } }
+@keyframes dz-tilehue { 0% { background: #ffd6f0; } 25% { background: #d6f0ff; } 50% { background: #e0ffd6; } 75% { background: #fff3d6; } }
+
+/* Glitch */
+.dance.m-glitch .body { animation: dz-glitch calc(var(--beat) * 2) steps(1) infinite; }
+@keyframes dz-glitch {
+  0% { transform: none; filter: none; }
+  10% { transform: translate(2px, 0) skewX(14deg); filter: drop-shadow(1.5px 0 #ff2a6d) drop-shadow(-1.5px 0 #05d9e8); }
+  15% { transform: translate(-3px, 1px); filter: drop-shadow(-2px 0 #ff2a6d) drop-shadow(2px 0 #05d9e8); }
+  20% { transform: none; filter: none; }
+  50% { transform: translate(0, -2px) scale(1.1, .9); }
+  55% { transform: translate(-1px, 0) skewX(-20deg); filter: drop-shadow(2px 0 #ff2a6d) drop-shadow(-2px 0 #05d9e8); }
+  62% { transform: translate(3px, 0) scaleX(-1); filter: none; }
+  70% { transform: none; }
+}
+
+/* Melt */
+.dance.m-melt .body { transform-origin: 50% 100%; animation: dz-melt calc(var(--beat) * 8) ease-in-out infinite; }
+@keyframes dz-melt { 0%, 8% { transform: none; } 30% { transform: scale(1.15, .75); } 45%, 55% { transform: scale(1.9, .18); } 62% { transform: scale(.7, 1.5) translateY(-4px); } 72% { transform: scale(.9, 1.1) translateY(-40px) rotate(20deg); } 80% { transform: translateY(-6px) rotate(0); } 86% { transform: scale(1.2, .8); } 93%, 100% { transform: none; } }
+
+/* Beat drop */
+.dance.m-drop .body { animation: dz-drop calc(var(--beat) * 8) linear infinite; }
+@keyframes dz-drop {
+  0%, 2%, 6%, 10%, 14%, 18%, 22%, 26%, 30%, 34%, 38%, 42%, 46% { transform: translate(0, 0); }
+  4%, 12%, 20%, 28%, 36%, 44% { transform: translate(-.7px, .4px); }
+  8%, 16%, 24%, 32%, 40% { transform: translate(.7px, -.4px); }
+  50% { transform: scale(1.3, .65); }
+  58% { transform: translateY(-70px) scale(.85, 1.2); }
+  70% { transform: translateY(-70px) scale(.85, 1.2); opacity: 0; }
+  71% { transform: translateY(-70px); opacity: 1; }
+  84% { transform: translateY(0) scale(.9, 1.15); }
+  88% { transform: scale(1.4, .6); }
+  94% { transform: scale(.95, 1.05); }
+  100% { transform: none; }
+}
+
+/* Conga line: two ghost bees follow behind */
+.dance.m-conga .dz-ghost { display: block; opacity: .45; }
+.dance.m-conga .dz-g2 { opacity: .2; transform: translateX(16px); }
+.dance.m-conga .dz-g1 { transform: translateX(8px); }
+.dance.m-conga .dz-crew { animation: dz-congaX calc(var(--beat) * 4) ease-in-out infinite; }
+.dance.m-conga .body { transform-origin: 50% 100%; animation: dz-bounce var(--beat) cubic-bezier(.3, .7, .4, 1) infinite; }
+.dance.m-conga .dz-g1 .body { animation-delay: calc(var(--beat) * -.25); }
+.dance.m-conga .dz-g2 .body { animation-delay: calc(var(--beat) * -.5); }
+@keyframes dz-congaX { 0%, 100% { transform: translateX(-3px); } 50% { transform: translateX(2px); } }
+
+/* Sleepy: the music has been paused a while */
+.dance.m-sleepy .body { transform-origin: 50% 100%; animation: dz-snooze calc(var(--beat) * 8) ease-in-out infinite; }
+.dance.m-sleepy .lids { display: inline; animation: dz-lids calc(var(--beat) * 8) steps(1) infinite; }
+.dance.m-sleepy .wl, .dance.m-sleepy .wr { animation: none; }
+@keyframes dz-snooze { 0% { transform: rotate(8deg) scale(1, 1); } 20% { transform: rotate(9deg) scale(1.03, .97); } 40% { transform: rotate(8deg) scale(1, 1); } 60% { transform: rotate(9deg) scale(1.03, .97); } 80% { transform: rotate(8deg); } 84% { transform: translateY(-8px) rotate(0) scale(.9, 1.15); } 90% { transform: translateY(0) scale(1.15, .85); } 95%, 100% { transform: rotate(8deg); } }
+@keyframes dz-lids { 0% { opacity: 1; } 82% { opacity: 0; } 95% { opacity: 1; } }
+.dance.m-sleepy .dz-zz { display: block; position: absolute; right: 0; top: 0; }
+.dz-zz i { position: absolute; font-style: normal; font-weight: 700; color: #7fb8dc; font-size: 8px; opacity: 0; animation: dz-zz calc(var(--beat) * 8) linear infinite; }
+.dz-zz i:nth-child(2) { animation-delay: calc(var(--beat) * -5.3); font-size: 7px; }
+.dz-zz i:nth-child(3) { animation-delay: calc(var(--beat) * -2.6); font-size: 6px; }
+@keyframes dz-zz { 0% { opacity: 0; transform: translate(0, 0); } 10% { opacity: 1; } 55% { opacity: 0; transform: translate(5px, -14px); } 100% { opacity: 0; } }
+
+/* Air guitar */
+.dance.m-airg .guitar { display: inline; animation: dz-strum calc(var(--beat) / 2) ease-in-out infinite; }
+.dance.m-airg .body { transform-origin: 50% 100%; animation: dz-shred calc(var(--beat) * 4) ease-in-out infinite; }
+@keyframes dz-shred {
+  0% { transform: rotate(-16deg) translateX(-1px); } 6% { transform: rotate(-20deg) translateY(-.5px); } 12% { transform: rotate(-15deg); } 18% { transform: rotate(-20deg) translateY(-.5px); } 25% { transform: rotate(-16deg); }
+  40% { transform: rotate(-24deg) translate(-1px, -2px); } 50% { transform: rotate(-14deg) translateY(-6px); } 60% { transform: rotate(-18deg) scale(1.1, .9); } 75% { transform: rotate(-16deg); } 87% { transform: rotate(-21deg) translateY(-.5px); } 100% { transform: rotate(-16deg) translateX(-1px); }
+}
+@keyframes dz-strum { 0%, 100% { transform: rotate(0); } 50% { transform: rotate(-8deg); } }
+
+/* Crowd surf */
+.dance.m-surf .body { animation: dz-surf calc(var(--beat) * 8) ease-in-out infinite; }
+.dance.m-surf .wl, .dance.m-surf .wr { animation: dz-flap calc(var(--beat) / 3) linear infinite; }
+@keyframes dz-surf { 0%, 6% { transform: none; } 12% { transform: translateY(-5px) rotate(-90deg); } 20% { transform: translate(-9px, -3px) rotate(-90deg); } 30% { transform: translate(-4px, -5px) rotate(-86deg); } 40% { transform: translate(1px, -3px) rotate(-94deg); } 50% { transform: translate(6px, -5px) rotate(-86deg); } 60% { transform: translate(10px, -3px) rotate(-94deg); } 70% { transform: translate(4px, -5px) rotate(-90deg); } 80% { transform: translate(-2px, -3px) rotate(-90deg); } 88% { transform: translateY(-7px) rotate(-360deg); } 94% { transform: scale(1.15, .85) rotate(-360deg); } 100% { transform: rotate(-360deg); } }
+
+/* Splits */
+.dance.m-splits .body { transform-origin: 50% 100%; animation: dz-splits calc(var(--beat) * 2) cubic-bezier(.3, .7, .4, 1) infinite; }
+.dance.m-splits .wl { animation: dz-splitL calc(var(--beat) * 2) cubic-bezier(.3, .7, .4, 1) infinite; }
+.dance.m-splits .wr { animation: dz-splitR calc(var(--beat) * 2) cubic-bezier(.3, .7, .4, 1) infinite; }
+@keyframes dz-splits { 0% { transform: scale(1.55, .55); } 40% { transform: scale(1.5, .6); } 55% { transform: translateY(-9px) scale(.85, 1.2); } 75% { transform: translateY(-2px) scale(1, 1); } 100% { transform: scale(1.55, .55); } }
+@keyframes dz-splitL { 0%, 40% { transform: rotate(-35deg); } 55%, 100% { transform: rotate(0); } }
+@keyframes dz-splitR { 0%, 40% { transform: rotate(35deg); } 55%, 100% { transform: rotate(0); } }

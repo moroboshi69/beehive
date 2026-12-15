@@ -1,6 +1,6 @@
 [package]
 name = "beehive-gui"
-version = "0.2.35"
+version = "0.2.36"
 edition = "2024"
 description = "Beehive: play .hive files, and compress games with streamed music into them (desktop app)"
 authors = ["Sean B. Moore"]

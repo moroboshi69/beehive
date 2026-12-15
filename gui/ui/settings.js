@@ -61,6 +61,7 @@ function renderSettings() {
   $("set-fade").value = String(settings.fadeSeconds);
   $("set-resume").checked = !!settings.resumeOnStart;
   $("set-compact").checked = !!settings.compactList;
+  $("set-dance").checked = !!settings.danceBee;
   $("set-after-game").value = settings.afterGame;
   $("set-device-existing").value = settings.deviceExisting;
   // The Library's folders, each with its × to stop looking there.
@@ -214,6 +215,7 @@ $("set-fade").addEventListener("change", (e) => saveSetting("fadeSeconds", Numbe
 $("set-resume").addEventListener("change", (e) => saveSetting("resumeOnStart", e.target.checked));
 $("set-compact").addEventListener("change", (e) => { saveSetting("compactList", e.target.checked); document.body.classList.toggle("compact", e.target.checked); });
 document.body.classList.toggle("compact", !!settings.compactList);
+$("set-dance").addEventListener("change", (e) => { saveSetting("danceBee", e.target.checked); danceUpdate(); });
 $("set-after-game").addEventListener("change", (e) => saveSetting("afterGame", e.target.value));
 $("set-device-existing").addEventListener("change", (e) => saveSetting("deviceExisting", e.target.value));
 // ---------- Find folders ----------

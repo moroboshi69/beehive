@@ -1625,7 +1625,12 @@ function audio() {
     player.ctx = new AudioContext({ sampleRate: RATE });
     player.out = player.ctx.createGain();
     player.fade = player.ctx.createGain();
-    player.fade.connect(player.out);
+    // The music passes through an analyser, which the dancing bee listens to (dance.js).
+    player.an = player.ctx.createAnalyser();
+    player.an.fftSize = 1024;
+    player.an.smoothingTimeConstant = 0.3;
+    player.fade.connect(player.an);
+    player.an.connect(player.out);
     player.out.connect(player.ctx.destination);
     setVolume(settings.volume);
   }
@@ -2098,6 +2103,7 @@ function restoreResume() {
 let scrubbing = false;
 function renderTransport() {
   mediaSession();
+  if (typeof danceUpdate === "function") danceUpdate();
   const it = player.current();
   if (typeof markPlayingTracks === "function") markPlayingTracks(it);
   const loading = it && player.cursor && player.cursor.index === player.index && !player.segs.length && player.playing;

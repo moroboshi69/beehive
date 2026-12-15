@@ -44,6 +44,7 @@ const settings = {
   colWidths: saved("colWidths", {}), // the column browser's widths, by column
   colFolded: saved("colFolded", {}), // and which columns are folded up
   compactList: saved("compactList", false), // smaller rows in lists
+  danceBee: saved("danceBee", true), // the logo dances to the music
   libraryView: saved("libraryView", "list"),
   boxArt: saved("boxArt", true),
   deviceRoot: saved("deviceRoot", null),
