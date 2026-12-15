@@ -1550,7 +1550,7 @@ $("sel-check").addEventListener("click", () => checkAll(selectedEntries()));
 $("sel-trash").addEventListener("click", () => trashChosen(selectedEntries()));
 $("sel-clear").addEventListener("click", clearSelection);
 // A click on empty space in the list lets go of the chosen games.
-$("view-library").addEventListener("click", (e) => { if (!e.target.closest(".lib-row, .lib-card, button, a, input, select, label, .sel-bar, .chip")) clearSelection(); });
+$("view-library").addEventListener("click", (e) => { if (!e.target.closest(".lib-row, .lib-card, .lib-tracks, .lib-group-head, .lib-head, .lib-details, .send-bar, button, a, input, select, label, .sel-bar, .chip, .menu, .modal")) clearSelection(); });
 document.addEventListener("keydown", (e) => {
   if (currentView !== "library" || !$("modal-veil").classList.contains("hidden")) return;
   const t = e.target;

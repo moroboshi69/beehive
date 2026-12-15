@@ -277,6 +277,14 @@ async function reveal(path) {
 
 // Shows a menu under `anchor`: items are { label, action, disabled, danger } or "-".
 let lastContext = null;
+let menuPoint = null, menuFollow = null, lastPointer = null;
+// A new click elsewhere forgets where the last menus were (so a button's menu opens
+// under the button again); a click inside a menu keeps it, for the menu it may open.
+document.addEventListener("pointerdown", (e) => {
+  lastPointer = { x: e.clientX, y: e.clientY };
+  lastContext = null;
+  if (!(e.target.closest && e.target.closest("#menu"))) menuFollow = null;
+}, true);
 document.addEventListener("contextmenu", (e) => { lastContext = { x: e.clientX, y: e.clientY, at: Date.now() }; }, true);
 // The web view's own right-click menu (Reload, which restarts the window and loses the
 // queue) is turned off; text boxes and selected text keep theirs (Cut, Copy, Paste).
@@ -296,15 +304,26 @@ function showMenu(anchor, items) {
     const b = el("button", `menu-item${it.danger ? " danger" : ""}`, it.label);
     b.setAttribute("role", "menuitem");
     b.disabled = !!it.disabled;
-    b.addEventListener("click", (e) => { e.stopPropagation(); hideMenu(); it.action(); });
+    // An item that opens another menu ("Add to playlist…") opens it in the same place.
+    b.addEventListener("click", (e) => { e.stopPropagation(); menuFollow = { ...menuPoint, at: Date.now() }; hideMenu(); it.action(); });
     m.append(b);
   }
   m.classList.remove("hidden");
-  // A right-click opens the menu where the pointer is; a button's menu opens under it.
-  const r = lastContext && Date.now() - lastContext.at < 500
-    ? { left: lastContext.x, right: lastContext.x, top: lastContext.y, bottom: lastContext.y }
-    : anchor.getBoundingClientRect();
+  // A right-click opens the menu where the pointer is; a menu opened from another
+  // menu's item, where that one was; a button's menu, under the button. (An anchor
+  // that's gone, redrawn meanwhile, has no place: the last right-click's is used.)
+  const point = (p) => ({ left: p.x, right: p.x, top: p.y, bottom: p.y });
+  const now = Date.now();
+  let r;
+  if (lastContext && now - lastContext.at < 1500) r = point(lastContext);
+  else if (menuFollow && now - menuFollow.at < 8000) r = point(menuFollow);
+  else {
+    r = anchor && anchor.isConnected ? anchor.getBoundingClientRect() : null;
+    if (!r || (!r.width && !r.height)) r = lastPointer ? point(lastPointer) : { left: 8, right: 8, top: 8, bottom: 8 };
+  }
   lastContext = null;
+  menuFollow = null;
+  menuPoint = { x: r.left, y: r.bottom === r.top ? r.top : r.bottom };
   const w = m.offsetWidth, h = m.offsetHeight;
   let left = Math.min(r.left, window.innerWidth - w - 8);
   let top = r.bottom + 4;

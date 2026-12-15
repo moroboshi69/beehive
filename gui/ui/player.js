@@ -1308,6 +1308,7 @@ function renderTransport() {
   $("np-title").textContent = it ? trackName(it) : "Nothing playing";
   $("np-sub").textContent = it ? `${it.title}${loading ? " · loading…" : ""}` : "";
   $("np-title").title = it ? it.hive : "";
+  nowPlayingArt(it);
   $("play-path").setAttribute("d", player.playing ? "M7 5h4v14H7zM13 5h4v14h-4z" : "M8 5l12 7-12 7z");
   $("tp-play").title = player.playing ? "Pause (Space)" : "Play (Space)";
   $("tp-play").setAttribute("aria-label", player.playing ? "Pause" : "Play");
@@ -1328,6 +1329,25 @@ function renderTransport() {
   renderSleep();
   updatePosition();
 }
+
+// The playing game's box art beside its name (its system's colour until the art comes).
+let npArtKey = null;
+function nowPlayingArt(it) {
+  const box = $("np-art");
+  const key = it ? `${it.hive}|${settings.boxArt}` : null;
+  if (key === npArtKey) return;
+  npArtKey = key;
+  box.classList.toggle("hidden", !it);
+  if (!it) return;
+  box.className = `np-art art sys-${it.system}`;
+  box.style.backgroundImage = "";
+  box.textContent = "";
+  const info = lib.hives.get(it.hive);
+  const entry = typeof library !== "undefined" && library.entries ? library.entries.find((e) => e.path === it.hive || (e.discs || []).includes(it.hive)) : null;
+  const embedded = info ? hasBoxart(info) : !!(entry && entry.pictures && entry.pictures.includes("boxart"));
+  fillGameArt(box, it.system, it.title, it.hive, embedded);
+}
+$("np-art").addEventListener("click", () => { const it = player.current(); if (it) { showView("player"); openHiveInPlayer(it.hive); } });
 
 function updatePosition() {
   if (scrubbing) return;
