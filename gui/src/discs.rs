@@ -82,6 +82,7 @@ fn system_name(id: &str) -> &'static str {
         "psx" => "PlayStation",
         "saturn" => "Saturn",
         "dreamcast" => "Dreamcast",
+        "psp" => "PSP",
         _ => "CD",
     }
 }
@@ -175,10 +176,14 @@ fn chd_system(path: &Path, disc: &ChdDisc) -> &'static str {
     if disc.gdrom {
         return "dreamcast";
     }
+    if disc.dvd {
+        return "psp";
+    }
     use beehive::game::Game;
     match Game::open(path) {
         Ok(Game::SegaCd(_)) => "megacd",
         Ok(Game::PceCd(_)) => "pcecd",
+        Ok(Game::Saturn(_)) => "saturn",
         Ok(Game::MsuMd(_)) => "megadrive",
         _ => beehive::disc::read_image(path)
             .ok()
@@ -222,7 +227,17 @@ pub fn chd_info(path: &Path) -> anyhow::Result<HiveInfo> {
     let mut facts = vec![
         fact(
             "File",
-            format!("CHD version {} ({})", disc.version, if disc.gdrom { "Dreamcast GD-ROM" } else { "CD image" }),
+            format!(
+                "CHD version {} ({})",
+                disc.version,
+                if disc.gdrom {
+                    "Dreamcast GD-ROM"
+                } else if disc.dvd {
+                    "DVD image"
+                } else {
+                    "CD image"
+                }
+            ),
         ),
         fact("System", system_name(system)),
         fact(

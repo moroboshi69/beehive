@@ -4,7 +4,7 @@ use beehive::pack::{human, pack, PackOptions, Preset};
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
 
-/// Pack MSU-1 (SNES), MSU-MD (Mega Drive), Sega CD and PC Engine CD games into single
+/// Pack MSU-1 (SNES), MSU-MD (Mega Drive), Sega CD, PC Engine CD and Saturn games into single
 /// compressed .hive files.
 #[derive(Parser)]
 #[command(version)]
@@ -16,7 +16,7 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// Pack a game into a .hive file: MSU-1 (ROM + .msu + -N.pcm), MSU-MD (.md + CD image),
-    /// or a Sega CD or PC Engine CD disc (CD image: .chd, .cue or .iso)
+    /// or a Sega CD, PC Engine CD or Saturn disc (CD image: .chd, .cue or .iso)
     Pack {
         /// A game's .msu, .md, .chd, .cue or .iso file, or a folder holding one game
         input: PathBuf,
@@ -93,6 +93,18 @@ fn main() -> Result<()> {
             };
             if output.exists() {
                 anyhow::bail!("{} already exists", output.display());
+            }
+            if beehive::psp::is_psp_iso(&input)? {
+                let disc = beehive::psp::PspDisc::open(&input)?;
+                let bytes = beehive::psp::write_dvd_chd(&disc, &output, &|_| {}, &std::sync::atomic::AtomicBool::new(false))?;
+                println!(
+                    "Wrote {} (DVD): {} -> {} ({:.1}% of original), read back and checked",
+                    output.display(),
+                    human(disc.bytes),
+                    human(bytes),
+                    bytes as f64 * 100.0 / disc.bytes.max(1) as f64
+                );
+                return Ok(());
             }
             let toc = beehive::disc::read_image(&input)?;
             let r = beehive::chd_write::write_chd(&toc, &output, &|_| {}, &std::sync::atomic::AtomicBool::new(false))?;
@@ -184,7 +196,11 @@ fn is_chd(path: &std::path::Path) -> bool {
 fn chd_info(path: &std::path::Path) -> Result<()> {
     let d = beehive::chd_info::read_disc(path)?;
     let file_bytes = std::fs::metadata(path)?.len();
-    println!("CHD:     version {}{}", d.version, if d.gdrom { ", Dreamcast GD-ROM" } else { "" });
+    println!(
+        "CHD:     version {}{}",
+        d.version,
+        if d.gdrom { ", Dreamcast GD-ROM" } else if d.dvd { ", DVD image (PSP)" } else { "" }
+    );
     println!("Codecs:  {}", if d.codecs.is_empty() { "none".to_string() } else { d.codecs.join(", ") });
     println!(
         "Size:    {} -> {} ({:.1}% of original), hunks of {} bytes",
@@ -195,6 +211,9 @@ fn chd_info(path: &std::path::Path) -> Result<()> {
     );
     println!("SHA-1:   {}", d.sha1.as_deref().unwrap_or("-"));
     println!("Data:    {}", d.data_sha1.as_deref().unwrap_or("-"));
+    if d.dvd {
+        return Ok(());
+    }
     let secs: f64 = d.tracks.iter().map(|t| t.seconds()).sum();
     println!("Tracks:  {}, {:.1} min", d.tracks.len(), secs / 60.0);
     for t in &d.tracks {

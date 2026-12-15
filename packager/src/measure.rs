@@ -42,8 +42,8 @@ pub fn measure(game: &Game, cancel: &AtomicBool) -> Result<Measured> {
     let check = || if cancel.load(Ordering::Relaxed) { Err(anyhow::Error::new(Cancelled)) } else { Ok(()) };
     let (samples, data, no_flac) = match game {
         Game::Msu1(g) => (msu_sample(g, &check)?, msu_data(g)?, false),
-        Game::MsuMd(g) | Game::SegaCd(g) | Game::PceCd(g) => (disc_sample(g, &check)?, disc_data(g, &check)?, true),
-        Game::ChdOnly(g) => anyhow::bail!("{} is only made into a .chd, so there's nothing to measure", g.base_name),
+        Game::MsuMd(g) | Game::SegaCd(g) | Game::PceCd(g) | Game::Saturn(g) => (disc_sample(g, &check)?, disc_data(g, &check)?, true),
+        Game::ChdOnly(_) | Game::Psp(_) => anyhow::bail!("{} is only made into a .chd, so there's nothing to measure", game.name()),
     };
     check()?;
     let seconds = samples.len() as f64 / 2.0 / SAMPLE_RATE as f64;
@@ -91,8 +91,8 @@ pub fn preview(game: &Game, preset: Option<Preset>, cancel: &AtomicBool) -> Resu
     let check = || if cancel.load(Ordering::Relaxed) { Err(anyhow::Error::new(Cancelled)) } else { Ok(()) };
     let samples = match game {
         Game::Msu1(g) => msu_sample(g, &check)?,
-        Game::MsuMd(g) | Game::SegaCd(g) | Game::PceCd(g) => disc_sample(g, &check)?,
-        Game::ChdOnly(g) => anyhow::bail!("{} is only made into a .chd, so its music isn't recompressed", g.base_name),
+        Game::MsuMd(g) | Game::SegaCd(g) | Game::PceCd(g) | Game::Saturn(g) => disc_sample(g, &check)?,
+        Game::ChdOnly(_) | Game::Psp(_) => anyhow::bail!("{} is only made into a .chd, so its music isn't recompressed", game.name()),
     };
     anyhow::ensure!(!samples.is_empty(), "this game has no music");
     let Some(p) = preset else { return Ok(samples) };

@@ -89,7 +89,7 @@ struct Queue {
 struct GameInfo {
     id: usize,
     /// "snes" (MSU-1), "megadrive" (MSU-MD), "megacd" (Sega CD), "pcecd" (PC Engine CD),
-    /// "psx", "saturn" or "dreamcast".
+    /// "saturn" (Saturn), "psx", "dreamcast" or "psp".
     system: &'static str,
     /// What the game can be made into, its default first: "hive" and/or "chd".
     formats: Vec<OutputFormat>,
@@ -200,7 +200,8 @@ fn estimates(fixed: f64, audio_seconds: f64, no_flac: bool) -> BTreeMap<Preset, 
 fn describe(id: usize, g: &Game) -> GameInfo {
     let mut info = match g {
         Game::Msu1(m) => describe_msu1(id, m),
-        Game::MsuMd(d) | Game::SegaCd(d) | Game::PceCd(d) | Game::ChdOnly(d) => describe_disc(id, d),
+        Game::MsuMd(d) | Game::SegaCd(d) | Game::PceCd(d) | Game::Saturn(d) | Game::ChdOnly(d) => describe_disc(id, d),
+        Game::Psp(p) => describe_psp(id, p),
     };
     info.formats = g.formats();
     info.set = g.set().map(|s| SetInfo {
@@ -278,6 +279,34 @@ fn describe_disc(id: usize, g: &DiscGame) -> GameInfo {
     }
 }
 
+/// A PSP disc: made into a DVD `.chd` only, with no music of its own to recompress.
+fn describe_psp(id: usize, p: &beehive::psp::PspDisc) -> GameInfo {
+    GameInfo {
+        id,
+        system: "psp",
+        formats: Vec::new(),
+        chd_estimate: (p.bytes as f64 * CHD_RATIO) as u64,
+        name: p.base_name.clone(),
+        folder: folder_of(&p.image),
+        path: p.image.to_string_lossy().into_owned(),
+        rom_name: p.image.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+        tracks: 0,
+        audio_seconds: 0.0,
+        source_bytes: p.bytes,
+        data_bytes: Some(p.bytes),
+        warnings: Vec::new(),
+        no_flac: true,
+        estimates: BTreeMap::new(),
+        fixed_estimate: 0,
+        audio_rates: audio_rates(true),
+        stored_bytes: 0,
+        data_ratio: CHD_RATIO,
+        track_list: Vec::new(),
+        files: vec![file_info(&p.image, "UMD image (ISO)")],
+        set: None,
+    }
+}
+
 fn describe_msu1(id: usize, g: &MsuFolder) -> GameInfo {
     let rom_bytes = size(&g.rom);
     let data_bytes = g.data.as_deref().map(size);
@@ -326,7 +355,9 @@ fn describe_msu1(id: usize, g: &MsuFolder) -> GameInfo {
 /// decoder, so for MSU-MD, Sega CD and PC Engine CD games Lossless means High.
 fn preset_for(game: &Game, preset: Preset) -> Preset {
     match game {
-        Game::MsuMd(_) | Game::SegaCd(_) | Game::PceCd(_) | Game::ChdOnly(_) => preset.without_flac(),
+        Game::MsuMd(_) | Game::SegaCd(_) | Game::PceCd(_) | Game::Saturn(_) | Game::ChdOnly(_) | Game::Psp(_) => {
+            preset.without_flac()
+        }
         Game::Msu1(_) => preset,
     }
 }

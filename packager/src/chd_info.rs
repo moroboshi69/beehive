@@ -44,6 +44,8 @@ pub struct ChdDisc {
     pub tracks: Vec<ChdTrackInfo>,
     /// A Dreamcast GD-ROM (CHGD track list).
     pub gdrom: bool,
+    /// A DVD image (a PSP game's): no tracks, 2048-byte units.
+    pub dvd: bool,
     pub version: u32,
     /// The codecs, by name ("cdlz", "cdfl", ...).
     pub codecs: Vec<String>,
@@ -61,15 +63,36 @@ fn tag(b: &[u8; 4]) -> u32 {
     u32::from_be_bytes(*b)
 }
 
-/// The track list and facts of a CD-image CHD.
+/// The track list and facts of a CD-image CHD, or the facts of a DVD image's (no tracks).
 pub fn read_disc(path: &Path) -> Result<ChdDisc> {
     let mut chd = open(path)?;
     let header = chd.header().clone();
-    if header.hunk_size() as u64 % FRAME != 0 {
-        bail!("{} isn't a CD image (hunk size {})", path.display(), header.hunk_size());
-    }
     let metadata: Vec<chd::metadata::Metadata> =
         chd.metadata_refs().try_into().map_err(|e| anyhow!("can't read the CHD's track list: {e}"))?;
+    let codecs = header
+        .codecs()
+        .iter()
+        .flatten()
+        .filter(|c| **c != chd::header::CodecType::None)
+        .map(|c| codec_name(*c))
+        .collect();
+    let facts = |tracks, gdrom, dvd, codecs| ChdDisc {
+        tracks,
+        gdrom,
+        dvd,
+        version: header.version() as u32,
+        codecs,
+        logical_bytes: header.logical_bytes(),
+        hunk_bytes: header.hunk_size(),
+        sha1: header.sha1().map(hex::encode),
+        data_sha1: header.raw_sha1().map(hex::encode),
+    };
+    if metadata.iter().any(|m| m.metatag == crate::psp::DVD_TAG) && header.unit_bytes() == 2048 {
+        return Ok(facts(Vec::new(), false, true, codecs));
+    }
+    if header.hunk_size() as u64 % FRAME != 0 {
+        bail!("{} isn't a CD or DVD image (hunk size {})", path.display(), header.hunk_size());
+    }
     let text = |m: &chd::metadata::Metadata| String::from_utf8_lossy(&m.value).trim_end_matches('\0').to_string();
     let mut lines: Vec<(u32, String)> = Vec::new();
     let mut gdrom = false;
@@ -109,23 +132,7 @@ pub fn read_disc(path: &Path) -> Result<ChdDisc> {
         });
         frame += frames.div_ceil(PADDING) * PADDING;
     }
-    let codecs = header
-        .codecs()
-        .iter()
-        .flatten()
-        .filter(|c| **c != chd::header::CodecType::None)
-        .map(|c| codec_name(*c))
-        .collect();
-    Ok(ChdDisc {
-        tracks,
-        gdrom,
-        version: header.version() as u32,
-        codecs,
-        logical_bytes: header.logical_bytes(),
-        hunk_bytes: header.hunk_size(),
-        sha1: header.sha1().map(hex::encode),
-        data_sha1: header.raw_sha1().map(hex::encode),
-    })
+    Ok(facts(tracks, gdrom, false, codecs))
 }
 
 fn codec_name(c: chd::header::CodecType) -> String {

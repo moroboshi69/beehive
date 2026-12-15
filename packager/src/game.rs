@@ -1,6 +1,6 @@
 //! Any game Beehive can pack: an MSU-1 (SNES) game, an MSU-MD (Mega Drive) game, a
-//! Sega CD game or a PC Engine CD game (each into a `.hive`, the disc games also into a
-//! `.chd`), or a PlayStation, Saturn or Dreamcast disc (into a `.chd` only).
+//! Sega CD game, a PC Engine CD game or a Saturn game (each into a `.hive`, the disc
+//! games also into a `.chd`), or a PlayStation, Dreamcast or PSP disc (into a `.chd` only).
 
 use crate::discgame::{self, DiscGame};
 use crate::msu::{self, GameProblem, MsuFolder};
@@ -19,9 +19,13 @@ pub enum Game {
     SegaCd(DiscGame),
     /// A PC Engine CD (TurboGrafx-CD) disc.
     PceCd(DiscGame),
-    /// A disc that can only become a `.chd`: PlayStation or Saturn (`.cue`/`.iso`), or
-    /// Dreamcast (`.gdi`).
+    /// A Sega Saturn disc.
+    Saturn(DiscGame),
+    /// A disc that can only become a `.chd`: PlayStation (`.cue`/`.iso`), Dreamcast
+    /// (`.gdi`), or a Saturn disc laid out in a way a `.hive` doesn't hold yet.
     ChdOnly(DiscGame),
+    /// A PSP disc (`.iso`): only ever made into a DVD `.chd`.
+    Psp(crate::psp::PspDisc),
 }
 
 /// The error for a disc no part of Beehive is for (an audio CD, another console's disc,
@@ -69,23 +73,24 @@ impl Game {
     pub fn name(&self) -> &str {
         match self {
             Game::Msu1(g) => &g.base_name,
-            Game::MsuMd(g) | Game::SegaCd(g) | Game::PceCd(g) | Game::ChdOnly(g) => &g.base_name,
+            Game::MsuMd(g) | Game::SegaCd(g) | Game::PceCd(g) | Game::Saturn(g) | Game::ChdOnly(g) => &g.base_name,
+            Game::Psp(p) => &p.base_name,
         }
     }
 
     /// The disc of a disc game.
     pub fn disc(&self) -> Option<&DiscGame> {
         match self {
-            Game::Msu1(_) => None,
-            Game::MsuMd(g) | Game::SegaCd(g) | Game::PceCd(g) | Game::ChdOnly(g) => Some(g),
+            Game::Msu1(_) | Game::Psp(_) => None,
+            Game::MsuMd(g) | Game::SegaCd(g) | Game::PceCd(g) | Game::Saturn(g) | Game::ChdOnly(g) => Some(g),
         }
     }
 
     /// The disc of a disc game, to change.
     pub fn disc_mut(&mut self) -> Option<&mut DiscGame> {
         match self {
-            Game::Msu1(_) => None,
-            Game::MsuMd(g) | Game::SegaCd(g) | Game::PceCd(g) | Game::ChdOnly(g) => Some(g),
+            Game::Msu1(_) | Game::Psp(_) => None,
+            Game::MsuMd(g) | Game::SegaCd(g) | Game::PceCd(g) | Game::Saturn(g) | Game::ChdOnly(g) => Some(g),
         }
     }
 
@@ -95,11 +100,11 @@ impl Game {
     }
 
     /// What the game can be made into, the default first: a `.hive` for every game but
-    /// PlayStation, Saturn and Dreamcast discs, and a `.chd` for every disc game whose
+    /// PlayStation and Dreamcast discs, and a `.chd` for every disc game whose
     /// image isn't a `.chd` already.
     pub fn formats(&self) -> Vec<OutputFormat> {
-        let chd = self.disc().is_some_and(|g| g.toc.format != crate::disc::ImageFormat::Chd);
-        let hive = !matches!(self, Game::ChdOnly(_));
+        let chd = matches!(self, Game::Psp(_)) || self.disc().is_some_and(|g| g.toc.format != crate::disc::ImageFormat::Chd);
+        let hive = !matches!(self, Game::ChdOnly(_) | Game::Psp(_));
         [(hive, OutputFormat::Hive), (chd, OutputFormat::Chd)]
             .into_iter()
             .filter(|(ok, _)| *ok)
@@ -111,9 +116,10 @@ impl Game {
     pub fn main_file(&self) -> &Path {
         match self {
             Game::Msu1(g) => &g.rom,
-            Game::MsuMd(g) | Game::SegaCd(g) | Game::PceCd(g) | Game::ChdOnly(g) => {
+            Game::MsuMd(g) | Game::SegaCd(g) | Game::PceCd(g) | Game::Saturn(g) | Game::ChdOnly(g) => {
                 g.rom.as_deref().unwrap_or(&g.image)
             }
+            Game::Psp(p) => &p.image,
         }
     }
 
@@ -125,13 +131,14 @@ impl Game {
                 .chain(g.data.clone())
                 .chain(g.tracks.iter().map(|(_, p)| p.clone()))
                 .collect(),
-            Game::MsuMd(g) | Game::SegaCd(g) | Game::PceCd(g) | Game::ChdOnly(g) => g
+            Game::MsuMd(g) | Game::SegaCd(g) | Game::PceCd(g) | Game::Saturn(g) | Game::ChdOnly(g) => g
                 .rom
                 .clone()
                 .into_iter()
                 .chain(std::iter::once(g.toc.path.clone()))
                 .chain(g.toc.files.iter().cloned())
                 .collect(),
+            Game::Psp(p) => vec![p.image.clone()],
         }
     }
 
@@ -145,10 +152,11 @@ impl Game {
     ) -> Result<PackReport> {
         match self {
             Game::Msu1(g) => crate::pack::pack_game(g, output, opts, progress, cancel),
-            Game::MsuMd(g) | Game::SegaCd(g) | Game::PceCd(g) => {
+            Game::MsuMd(g) | Game::SegaCd(g) | Game::PceCd(g) | Game::Saturn(g) => {
                 discgame::pack_disc_game(g, output, opts, progress, cancel)
             }
             Game::ChdOnly(g) => bail!("{} can only be made into a .chd", g.base_name),
+            Game::Psp(p) => bail!("{} can only be made into a .chd", p.base_name),
         }
     }
 
@@ -177,6 +185,21 @@ impl Game {
         progress: &(dyn Fn(Progress) + Sync),
         cancel: &AtomicBool,
     ) -> Result<PackReport> {
+        if let Game::Psp(p) = self {
+            progress(Progress::Found {
+                rom: p.image.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+                tracks: 0,
+                has_data: true,
+            });
+            let packed_bytes = crate::psp::write_dvd_chd(p, output, progress, cancel)?;
+            return Ok(PackReport {
+                output: output.to_path_buf(),
+                original_bytes: p.bytes,
+                packed_bytes,
+                tracks: 0,
+                also_written: Vec::new(),
+            });
+        }
         let g = match self.disc() {
             Some(g) if self.formats().contains(&OutputFormat::Chd) => g,
             Some(g) => bail!("{} is a .chd already", g.image.display()),
@@ -247,6 +270,14 @@ pub fn open_any_file(path: &Path) -> Result<Game> {
 /// Saturn or Dreamcast game. A disc of none of these fails with [`NotForBeehive`].
 fn open_lone_disc(path: &Path) -> Result<Game> {
     let is_gdi = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("gdi"));
+    // A PSP disc, before it's read as a CD.
+    let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    if ext == "iso" && crate::psp::is_psp_iso(path)? {
+        return Ok(Game::Psp(crate::psp::PspDisc::open(path)?));
+    }
+    if ext == "chd" && crate::psp::is_dvd_chd(path) {
+        return Err(NotForBeehive(format!("{} is a DVD .chd already; there's nothing more to compress", path.display())).into());
+    }
     // The disc is read once, and each console's check looks at what was read.
     let toc = crate::disc::read_image(path)?;
     if !is_gdi {
@@ -261,6 +292,15 @@ fn open_lone_disc(path: &Path) -> Result<Game> {
         }
     }
     let is_chd = toc.format == crate::disc::ImageFormat::Chd;
+    if crate::discgame::chd_only_system(&toc)? == Some(crate::manifest::System::Saturn) {
+        match DiscGame::open_saturn_toc(path, toc.clone()) {
+            Ok(g) => return Ok(Game::Saturn(g)),
+            // A layout a .hive doesn't hold yet (a postgap, track 1's stored pregap): a
+            // .chd still can, from anything but a .chd.
+            Err(e) if is_chd => return Err(NotForBeehive(format!("{e:#}")).into()),
+            Err(_) => {}
+        }
+    }
     match DiscGame::open_chd_only(path, toc)? {
         Some(g) if is_chd => Err(NotForBeehive(format!(
             "{} is a {} .chd already; there's nothing more to compress",
@@ -418,7 +458,7 @@ fn group_by_name(games: &mut [std::result::Result<Game, GameProblem>]) {
 fn key(g: &std::result::Result<Game, GameProblem>) -> &Path {
     match g {
         Ok(Game::Msu1(f)) => f.data.as_deref().unwrap_or(&f.rom),
-        Ok(g @ (Game::MsuMd(_) | Game::SegaCd(_) | Game::PceCd(_) | Game::ChdOnly(_))) => g.main_file(),
+        Ok(g @ (Game::MsuMd(_) | Game::SegaCd(_) | Game::PceCd(_) | Game::Saturn(_) | Game::ChdOnly(_) | Game::Psp(_))) => g.main_file(),
         Err(p) => &p.path,
     }
 }

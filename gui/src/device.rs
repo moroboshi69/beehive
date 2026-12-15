@@ -32,6 +32,7 @@ fn aliases(system: &str) -> &'static [&'static str] {
         "megadrive" => &["megadrive", "genesis", "md", "mega drive", "megadrive-genesis", "msu-md"],
         "megacd" => &["segacd", "megacd", "mcd", "sega cd", "mega-cd", "sega-cd"],
         "pcecd" => &["pcenginecd", "pcecd", "pce-cd", "tg16cd", "tgcd", "turbografxcd", "turbografx-cd"],
+        "saturn" => &["saturn", "segasaturn", "sega saturn", "sat"],
         _ => &[],
     }
 }

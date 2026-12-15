@@ -16,7 +16,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 /// The `.hive` systems, in the order the window lists them.
-pub const SYSTEMS: [&str; 4] = ["snes", "megadrive", "megacd", "pcecd"];
+pub const SYSTEMS: [&str; 5] = ["snes", "megadrive", "megacd", "pcecd", "saturn"];
 
 #[derive(Serialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
@@ -66,7 +66,7 @@ struct Layout {
     os: &'static str,
     /// The roms folder, if the card (`picked`, or the folder holding it) is this system's.
     roms: fn(&Path) -> Option<PathBuf>,
-    folders: [(&'static str, &'static [&'static str]); 4],
+    folders: [(&'static str, &'static [&'static str]); 5],
 }
 
 fn label(sys: &str) -> &'static str {
@@ -95,6 +95,7 @@ const LAYOUTS: [Layout; 6] = [
             ("megadrive", &["Genesis"]),
             ("megacd", &["Sega CD"]),
             ("pcecd", &["TurboGrafx-16"]),
+            ("saturn", &["Saturn"]),
         ],
     },
     Layout {
@@ -115,6 +116,7 @@ const LAYOUTS: [Layout; 6] = [
             ("megadrive", &["megadrive", "megadrive-msu"]),
             ("megacd", &["megacd", "segacd"]),
             ("pcecd", &["pcenginecd"]),
+            ("saturn", &["saturn"]),
         ],
     },
     Layout {
@@ -125,6 +127,7 @@ const LAYOUTS: [Layout; 6] = [
             ("megadrive", &["megadrive", "genesis", "msumd"]),
             ("megacd", &["segacd"]),
             ("pcecd", &["pcenginecd", "turbografxcd"]),
+            ("saturn", &["saturn"]),
         ],
     },
     Layout {
@@ -135,6 +138,7 @@ const LAYOUTS: [Layout; 6] = [
             ("megadrive", &["megadrive", "genesis", "megadrivemsu"]),
             ("megacd", &["segacd", "megacd"]),
             ("pcecd", &["pcenginecd", "tg16cd"]),
+            ("saturn", &["saturn"]),
         ],
     },
     Layout {
@@ -145,6 +149,7 @@ const LAYOUTS: [Layout; 6] = [
             ("megadrive", &["MD", "MSUMD"]),
             ("megacd", &["SEGACD"]),
             ("pcecd", &["PCECD"]),
+            ("saturn", &[]),
         ],
     },
     Layout {
@@ -158,7 +163,7 @@ const LAYOUTS: [Layout; 6] = [
                 None
             }
         },
-        folders: [("snes", &[]), ("megadrive", &[]), ("megacd", &[]), ("pcecd", &[])],
+        folders: [("snes", &[]), ("megadrive", &[]), ("megacd", &[]), ("pcecd", &[]), ("saturn", &[])],
     },
 ];
 
@@ -212,6 +217,7 @@ pub fn names(system: &str) -> &'static [&'static str] {
             "turbografx cd",
             "turbografx-16 cd",
         ],
+        "saturn" => &["saturn", "sega saturn", "segasaturn", "sat", "ss"],
         _ => &[],
     }
 }
@@ -335,6 +341,7 @@ fn identify(dir: &Path, read_discs: bool) -> Option<(&'static str, Candidate)> {
                     "snes" => "MSU-1",
                     "megadrive" => "MSU-MD",
                     "megacd" => "Sega CD",
+                    "saturn" => "Saturn",
                     _ => "PC Engine CD",
                 };
                 return cand(sys, plural(hives.len(), &format!("{kind} .hive file")), 4, hives.len());
@@ -342,7 +349,7 @@ fn identify(dir: &Path, read_discs: bool) -> Option<(&'static str, Candidate)> {
         }
     }
 
-    // 2. CD images: their boot sector tells a Sega CD from a PC Engine CD. (Reading one
+    // 2. CD images: their boot sector tells a Sega CD, a PC Engine CD and a Saturn disc apart. (Reading one
     // costs a little; while looking for the roms folder only names and ROMs are used.)
     // A disc with a Mega Drive ROM of the same name beside it is an MSU-MD game's music
     // (its ROM counts, below), not a Sega CD game.
@@ -361,6 +368,9 @@ fn identify(dir: &Path, read_discs: bool) -> Option<(&'static str, Candidate)> {
             let name = img.file_name().unwrap_or_default().to_string_lossy().into_owned();
             if beehive::discgame::DiscGame::open_segacd_toc(img, toc.clone()).is_ok() {
                 return cand("megacd", format!("Sega CD discs (read {name})"), 3, images.len());
+            }
+            if beehive::discgame::chd_only_system(&toc).ok().flatten() == Some(beehive::manifest::System::Saturn) {
+                return cand("saturn", format!("Saturn discs (read {name})"), 3, images.len());
             }
             match beehive::discgame::DiscGame::open_pcecd_toc(img, toc) {
                 Ok(_) => return cand("pcecd", format!("PC Engine CD discs (read {name})"), 3, images.len()),

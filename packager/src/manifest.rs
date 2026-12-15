@@ -131,7 +131,7 @@ pub enum System {
     Pcecd,
     /// Sony PlayStation: only ever made into a `.chd`, never a `.hive`.
     Psx,
-    /// Sega Saturn: only ever made into a `.chd`.
+    /// Sega Saturn: a disc game, no cartridge, laid out as a PC Engine CD (SPEC.md §13).
     Saturn,
     /// Sega Dreamcast (GD-ROM): only ever made into a `.chd`.
     Dreamcast,
@@ -323,15 +323,17 @@ impl Manifest {
     /// SPEC.md §9–§11's rules for disc packs.
     fn validate_disc(&self) -> anyhow::Result<()> {
         use anyhow::bail;
-        let disc_only = matches!(self.system, System::Megacd | System::Pcecd);
+        let disc_only = matches!(self.system, System::Megacd | System::Pcecd | System::Saturn);
+        // PC Engine CD and Saturn packs: data in any track, pregaps and exceptions stored
+        let any_track = matches!(self.system, System::Pcecd | System::Saturn);
         match (disc_only, &self.rom) {
-            (true, Some(_)) => bail!("a Sega CD or PC Engine CD pack has no cartridge ROM"),
+            (true, Some(_)) => bail!("a Sega CD, PC Engine CD or Saturn pack has no cartridge ROM"),
             (false, None) => bail!("the pack has no ROM"),
             _ => {}
         }
         let Some(disc) = &self.disc else {
             if self.system != System::Snes {
-                bail!("a Mega Drive, Sega CD or PC Engine CD pack must have a disc");
+                bail!("a Mega Drive, Sega CD, PC Engine CD or Saturn pack must have a disc");
             }
             return Ok(());
         };
@@ -339,7 +341,7 @@ impl Manifest {
             bail!("SNES packs have no disc");
         }
         if disc_only && disc.data.is_none() {
-            bail!("a Sega CD or PC Engine CD disc needs a data track");
+            bail!("a Sega CD, PC Engine CD or Saturn disc needs a data track");
         }
         if self.data.is_some() {
             bail!("a disc pack has no MSU-1 data file");
@@ -355,8 +357,8 @@ impl Manifest {
                 bail!("PC Engine CD data tracks are Mode 1");
             }
             if let Some(x) = &d.exceptions {
-                if self.system != System::Pcecd || d.sector_size != 2048 {
-                    bail!("only PC Engine CD packs with 2048-byte data sectors list exception sectors");
+                if !any_track || d.sector_size != 2048 {
+                    bail!("only PC Engine CD and Saturn packs with 2048-byte data sectors list exception sectors");
                 }
                 if x.sectors.is_empty()
                     || x.sectors.len() > MAX_EXCEPTIONS
@@ -375,13 +377,13 @@ impl Manifest {
                 }
             }
         }
-        let pce = self.system == System::Pcecd;
+        let pce = any_track;
         let mut prev_end = 0;
         for (i, t) in disc.toc.iter().enumerate() {
             if t.number as usize != i + 1 || t.number > 99 {
                 bail!("disc track {} is out of order", t.number);
             }
-            // Mega Drive and Sega CD discs may hold data in track 1 only; a PC Engine CD
+            // Mega Drive and Sega CD discs may hold data in track 1 only; a PC Engine CD or Saturn
             // anywhere.
             if !pce {
                 let want = if i == 0 && disc.data.is_some() { TocTrackType::Data } else { TocTrackType::Audio };
@@ -389,7 +391,7 @@ impl Manifest {
                     bail!("disc track {} must be {:?}", t.number, want);
                 }
                 if t.pregap != 0 {
-                    bail!("disc track {}: only PC Engine CD packs store pregaps", t.number);
+                    bail!("disc track {}: only PC Engine CD and Saturn packs store pregaps", t.number);
                 }
             }
             if t.start < prev_end || t.end < t.start || t.start - prev_end < t.pregap || (i == 0 && t.pregap != 0) {

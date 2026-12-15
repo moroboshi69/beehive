@@ -158,13 +158,13 @@ async function biosDialog() {
   openModal((m) => {
     m.classList.add("wide-modal");
     m.append(el("h2", null, "BIOS files"));
-    m.append(el("p", "muted", "What the Sega CD and PC Engine CD .hive games need, checked against the sizes and checksums ZyperOS lists. Beehive only looks: it never downloads BIOS files."));
+    m.append(el("p", "muted", "What the Sega CD, PC Engine CD and Saturn .hive games need, checked against the sizes and checksums ZyperOS lists. Beehive only looks: it never downloads BIOS files."));
     const words = {
       ok: "✓ The usual dump",
       header: "✓ The usual dump, with a copier's header the core skips",
       other: "Another dump of the right size: it may well work, but it isn't the usual one",
       size: "✗ Not the right size: probably a bad copy",
-      missing: "✗ Not on the card: Sega CD or PC Engine CD games won't start without it",
+      missing: "✗ Not on the card: these games won't start without it",
     };
     for (const b of list) {
       const box = el("div", `health-line${b.status === "ok" || b.status === "header" ? "" : " bad"}`);

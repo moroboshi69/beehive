@@ -330,9 +330,10 @@ fn fake_saturn(dir: &Path) -> PathBuf {
 }
 
 #[test]
-fn playstation_saturn_and_dreamcast_discs_are_chd_only() {
+fn playstation_and_dreamcast_discs_are_chd_only() {
     let dir = scratch("systems");
     let ps1 = fake_ps1(&dir);
+    // A Saturn disc can be a .hive too (tests/saturn.rs); this one is found beside them.
     let saturn = fake_saturn(&dir);
     let gdi_dir = dir.join("dc");
     std::fs::create_dir_all(&gdi_dir).unwrap();
@@ -340,8 +341,9 @@ fn playstation_saturn_and_dreamcast_discs_are_chd_only() {
     // A folder scan finds all three, not the GDI's track files.
     let found = beehive::game::find_games(&dir, true).unwrap();
     assert_eq!(found.len(), 3, "{found:?}");
-    assert!(found.iter().all(|g| matches!(g, Ok(Game::ChdOnly(_)))));
-    for (image, system) in [(&ps1, System::Psx), (&saturn, System::Saturn), (&gdi, System::Dreamcast)] {
+    assert_eq!(found.iter().filter(|g| matches!(g, Ok(Game::ChdOnly(_)))).count(), 2);
+    assert!(matches!(Game::open(&saturn).unwrap(), Game::Saturn(_)));
+    for (image, system) in [(&ps1, System::Psx), (&gdi, System::Dreamcast)] {
         let g = Game::open(image).unwrap();
         match &g {
             Game::ChdOnly(d) => assert_eq!(d.system, system, "{}", image.display()),
@@ -354,13 +356,14 @@ fn playstation_saturn_and_dreamcast_discs_are_chd_only() {
         assert_eq!(r.packed_bytes, std::fs::metadata(&out).unwrap().len());
         assert_reads_back(&g.disc().unwrap().toc, &out);
     }
-    // Once they are .chd files, those stand for the CUE sheets, and a PlayStation,
-    // Saturn or Dreamcast .chd is left out quietly (no problem shown); the GDI's .chd was
-    // written into another folder, so the GDI is still found.
+    // Once they are .chd files, those stand for the CUE sheets, and a PlayStation or
+    // Dreamcast .chd is left out quietly (no problem shown); the GDI's .chd was written
+    // into another folder, so the GDI is still found, and the Saturn disc is as it was.
     let found = beehive::game::find_games(&dir, true).unwrap();
-    assert_eq!(found.len(), 1, "{found:?}");
-    assert!(matches!(&found[0], Ok(Game::ChdOnly(g)) if g.system == System::Dreamcast));
-    for chd in ["Fake PS1.chd", "Fake Saturn.chd", "disc.chd"] {
+    assert_eq!(found.len(), 2, "{found:?}");
+    assert!(found.iter().any(|g| matches!(g, Ok(Game::ChdOnly(g)) if g.system == System::Dreamcast)));
+    assert!(found.iter().any(|g| matches!(g, Ok(Game::Saturn(_)))));
+    for chd in ["Fake PS1.chd", "disc.chd"] {
         let err = Game::open(&dir.join(chd)).unwrap_err();
         assert!(err.downcast_ref::<beehive::game::NotForBeehive>().is_some(), "{chd}: {err:#}");
     }

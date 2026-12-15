@@ -208,11 +208,14 @@ pub struct Bios {
     pub status: &'static str,
 }
 
-/// The BIOS files the Sega CD and PC Engine CD `.hive` cores need, with their sizes and
-/// checksums as ZyperOS's config/systems.cfg lists them (firmware and firmware-md5).
-const BIOS: [(&str, &str, &[u64], &str); 2] = [
-    ("bios_CD_U.bin", "megacd", &[131_072], "2efd74e3232ff260e371b99f84024f7f"),
-    ("syscard3.pce", "pcecd", &[262_144, 262_656], "38179df8f4ac870017db21ebcbf53114"),
+/// The BIOS files the Sega CD, PC Engine CD and Saturn `.hive` cores need, with their
+/// sizes and checksums as ZyperOS's config/systems.cfg lists them (firmware and
+/// firmware-md5). The Saturn's goes by any of three names (the same chip): the first
+/// found is checked, and only the first name's checksum is listed.
+const BIOS: [(&[&str], &str, &[u64], &str); 3] = [
+    (&["bios_CD_U.bin"], "megacd", &[131_072], "2efd74e3232ff260e371b99f84024f7f"),
+    (&["syscard3.pce"], "pcecd", &[262_144, 262_656], "38179df8f4ac870017db21ebcbf53114"),
+    (&["saturn_bios.bin", "sega_101.bin", "mpr-17933.bin"], "saturn", &[524_288], "af5828fdff51384f99b3c4926be27762"),
 ];
 
 /// Looks for each BIOS file on the card (any folder, by name), and checks it. Only reads
@@ -228,19 +231,23 @@ pub fn bios_check(root: &Path) -> Vec<Bios> {
             let Ok(t) = e.file_type() else { continue };
             if t.is_dir() && depth < 4 && !name.starts_with('.') {
                 dirs.push((p, depth + 1));
-            } else if t.is_file() && BIOS.iter().any(|b| b.0.eq_ignore_ascii_case(&name)) {
+            } else if t.is_file() && BIOS.iter().any(|b| b.0.iter().any(|n| n.eq_ignore_ascii_case(&name))) {
                 found.push(p);
             }
         }
     }
     found.sort();
     BIOS.iter()
-        .map(|(name, system, sizes, md5)| {
-            let hit =
-                found.iter().find(|p| p.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(name)));
+        .map(|(names, system, sizes, md5)| {
+            let hit = names.iter().find_map(|name| {
+                found
+                    .iter()
+                    .find(|p| p.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(name)))
+                    .map(|p| (*name, p))
+            });
             match hit {
-                None => Bios { name, system, path: None, size: 0, md5: String::new(), status: "missing" },
-                Some(p) => {
+                None => Bios { name: names[0], system, path: None, size: 0, md5: String::new(), status: "missing" },
+                Some((name, p)) => {
                     let bytes = std::fs::read(p).unwrap_or_default();
                     use md5::Digest;
                     let sum: String = md5::Md5::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
@@ -301,6 +308,10 @@ mod tests {
         let bios = bios_check(&card);
         assert_eq!(bios[0].status, "missing");
         assert_eq!(bios[1].status, "other");
+        assert_eq!((bios[2].name, bios[2].status), ("saturn_bios.bin", "missing"));
+        std::fs::write(card.join("Bios/mpr-17933.bin"), vec![0u8; 524_288]).unwrap();
+        let bios = bios_check(&card);
+        assert_eq!((bios[2].name, bios[2].status), ("mpr-17933.bin", "other"));
         let _ = std::fs::remove_dir_all(&d);
     }
 }

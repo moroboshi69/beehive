@@ -17,6 +17,7 @@ pub mod media;
 pub mod msu;
 pub mod multidisc;
 pub mod pack;
+pub mod psp;
 pub mod seekable;
 pub mod testpack;
 pub mod verify;

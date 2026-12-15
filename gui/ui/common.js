@@ -10,12 +10,12 @@ const $ = (id) => document.getElementById(id);
 
 const SYSTEMS = {
   snes: "SNES", megadrive: "Mega Drive", megacd: "Sega CD", pcecd: "PC Engine CD",
-  psx: "PlayStation", saturn: "Saturn", dreamcast: "Dreamcast",
+  psx: "PlayStation", saturn: "Saturn", dreamcast: "Dreamcast", psp: "PSP",
 };
 // Systems that .hive files are made for (the library, devices).
-const SYSTEM_ORDER = ["snes", "megadrive", "megacd", "pcecd"];
+const SYSTEM_ORDER = ["snes", "megadrive", "megacd", "pcecd", "saturn"];
 // Systems whose discs are only ever made into a .chd.
-const CHD_SYSTEMS = ["psx", "saturn", "dreamcast"];
+const CHD_SYSTEMS = ["psx", "dreamcast", "psp"];
 
 const saved = (key, fallback) => {
   try { const v = localStorage.getItem(`beehive.${key}`); return v === null ? fallback : JSON.parse(v); } catch { return fallback; }
@@ -46,7 +46,7 @@ const settings = {
   deviceRoot: saved("deviceRoot", null),
   deviceArt: saved("deviceArt", true),
   // The folder each system's games go into on a device (Knulli and Batocera names).
-  deviceFolders: { snes: "snes", megadrive: "megadrive", megacd: "segacd", pcecd: "pcenginecd", ...saved("deviceFolders", {}) },
+  deviceFolders: { snes: "snes", megadrive: "megadrive", megacd: "segacd", pcecd: "pcenginecd", saturn: "saturn", ...saved("deviceFolders", {}) },
   theme: saved("theme", "system"), // system | light | dark
   openOn: saved("openOn", "player"), // player | library | compress
   watchLibrary: saved("watchLibrary", true),

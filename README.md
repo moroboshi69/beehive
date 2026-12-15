@@ -1,7 +1,7 @@
 # Beehive
 
 Beehive packs a game with streamed audio into a single compressed **`.hive`** file, for
-emulation-only forks of three libretro cores:
+emulation-only forks of four libretro cores:
 
 - **SNES MSU-1** games (the ROM, the `.msu` data file and all its `.pcm` audio tracks), played
   by [Snes9x Beehive](https://github.com/moroboshi69/snes9x-beehive).
@@ -10,6 +10,8 @@ emulation-only forks of three libretro cores:
   [Genesis Plus GX Beehive](https://github.com/moroboshi69/genesis-plus-gx-beehive).
 - **PC Engine CD** games (a CD image alone), played by
   [Beetle PCE Fast Beehive](https://github.com/moroboshi69/beetle-pce-fast-beehive).
+- **Saturn** games (a CD image alone), played by
+  [Yabasanshiro Beehive](https://github.com/moroboshi69/yabasanshiro-beehive).
 
 MSU-1 packs are often 1–2 GB of uncompressed PCM audio. With lossy audio (Ogg Vorbis) a
 `.hive` is usually ~100 MB per game; with lossless audio (FLAC) it's about half the
@@ -55,6 +57,8 @@ The packager and the desktop app work, and the three emulator forks play `.hive`
 - [x] Sega CD packs (`.chd`): packager, spec ([SPEC.md §10](SPEC.md)), the desktop app, and the same Genesis Plus GX fork
 - [x] PC Engine CD packs (`.chd`): packager, spec ([SPEC.md §11](SPEC.md)), the desktop app, and a Beetle PCE Fast fork that plays them, at [moroboshi69/beetle-pce-fast-beehive](https://github.com/moroboshi69/beetle-pce-fast-beehive) (branch `beehive`)
 - [x] Built-in CHD writer: any disc game (also PlayStation, Saturn and Dreamcast `.gdi`) can become a `.chd`, the same as chdman makes, with no chdman needed
+- [x] Saturn packs (`.cue`, `.iso` or `.chd`): packager, spec ([SPEC.md §13](SPEC.md)) and the desktop app; the Yabasanshiro fork that plays them is in progress
+- [x] PSP discs (`.iso`) become a DVD `.chd`, the same as `chdman createdvd` makes, which PPSSPP plays
 - [x] Pictures in packs: box art, title screen and screenshot from libretro-thumbnails, stored inside the `.hive` ([SPEC.md §12](SPEC.md))
 - [x] Desktop app: opens and plays `.chd` files as well as `.hive`, and an Info panel for every game
 - [x] `beehive verify` and `beehive info` work on `.chd` files too
@@ -148,10 +152,34 @@ The Beetle PCE Fast Beehive core plays a pack like the `.chd`, with the same BIO
 sub-channel exactly as it reads them from the `.chd`. Multi-disc games work with an `.m3u`
 list of packs.
 
+## Saturn
+
+```sh
+./target/release/beehive pack "Sonic R (USA, Brazil).cue"
+```
+
+A CD image alone (`.chd`, `.cue` or `.iso`) is packed as a Saturn game if its first data
+sector starts with the Saturn's boot header. It is laid out like a PC Engine CD pack: the
+data track as seekable-zstd 2048-byte user data (with any sector that can't be rebuilt kept
+whole), the CD audio as Ogg Vorbis, and the two seconds of silence before each audio track
+left out (the core gives them back). Sonic R goes from 652 MB of `.bin` files (441 MB as a
+`.chd`) to 68 MB; Panzer Dragoon from 647 MB to 211 MB. The Yabasanshiro Beehive core boots
+a pack like the `.chd`, with the same Saturn BIOS, and `.m3u` lists of packs change discs.
+
+## PSP
+
+```sh
+./target/release/beehive chd "Game (USA).iso"     # writes "Game (USA).chd"
+```
+
+A PSP disc image (an `.iso` whose volume descriptor names the system "PSP GAME") becomes
+a DVD `.chd`, as `chdman createdvd` makes one, which PPSSPP plays. Like every `.chd` it is
+read back and checked before it takes its name.
+
 ## CD images (.chd, .cue, .iso)
 
-Every disc game (MSU-MD, Sega CD, PC Engine CD) can come as any of these, and packs the
-same way (PlayStation, Saturn and Dreamcast games can't become a `.hive`, but can become a
+Every disc game (MSU-MD, Sega CD, PC Engine CD, Saturn) can come as any of these, and packs
+the same way (PlayStation and Dreamcast games can't become a `.hive`, but can become a
 `.chd`; see below):
 
 - **`.chd`**, as made by chdman.

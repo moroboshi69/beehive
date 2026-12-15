@@ -9,8 +9,11 @@
 //!   anywhere on the disc; all of them go into one compressed stream, trimmed to user data
 //!   only when every sector can be rebuilt exactly. Audio pregaps that hold sound are kept.
 //!
+//! - Saturn: a CD image alone, laid out as a PC Engine CD's (any track may be data, its
+//!   pregaps stored when they aren't what the reader generates), for Yabasanshiro Beehive.
+//!
 //! In all of them every CD audio track becomes Ogg Vorbis: neither Genesis Plus GX nor
-//! Beetle PCE Fast decodes FLAC.
+//! Beetle PCE Fast decodes FLAC, and Yabasanshiro Beehive reads the same packs.
 
 use crate::audio;
 use crate::cdsector;
@@ -122,15 +125,28 @@ impl DiscGame {
                     );
                 }
             }
-            if t.postgap != 0 {
-                bail!("{}: track {} has a postgap, which isn't supported yet", path.display(), t.number);
-            }
         }
-        if toc.tracks.first().is_some_and(|t| t.stored_pregap != 0) {
-            bail!("{}: track 1 has a stored pregap, which isn't supported yet", path.display());
-        }
+        check_gaps(path, &toc)?;
         Ok(DiscGame {
             system: System::Pcecd,
+            base_name: stem(path),
+            rom: None,
+            image: path.to_path_buf(),
+            toc,
+            set: None,
+        })
+    }
+
+    /// Opens the Saturn game whose CD image (`.chd`, `.cue` or `.iso`) is `path`: its
+    /// first data track starts with the Saturn's boot header ("SEGA SEGASATURN"). Its
+    /// pack is laid out as a PC Engine CD's (SPEC.md §13).
+    pub fn open_saturn_toc(path: &Path, toc: disc::DiscToc) -> Result<DiscGame> {
+        if chd_only_system(&toc)? != Some(System::Saturn) {
+            bail!("{} isn't a Saturn disc (no Saturn boot header)", path.display());
+        }
+        check_gaps(path, &toc)?;
+        Ok(DiscGame {
+            system: System::Saturn,
             base_name: stem(path),
             rom: None,
             image: path.to_path_buf(),
@@ -201,6 +217,26 @@ fn is_segacd_disc(toc: &disc::DiscToc) -> Result<bool> {
     let sector = reader.sector(track, track.start)?;
     let user = if sector_size == 2048 { &sector[..16] } else { &sector[16..32] };
     Ok(user.starts_with(b"SEGADISCSYSTEM"))
+}
+
+/// The gaps a PC Engine CD or Saturn pack doesn't hold: postgaps, and a stored pregap
+/// before track 1 (no disc of either has had one so far).
+fn check_gaps(path: &Path, toc: &disc::DiscToc) -> Result<()> {
+    for t in &toc.tracks {
+        if t.postgap != 0 {
+            bail!("{}: track {} has a postgap, which isn't supported yet", path.display(), t.number);
+        }
+    }
+    if toc.tracks.first().is_some_and(|t| t.stored_pregap != 0) {
+        bail!("{}: track 1 has a stored pregap, which isn't supported yet", path.display());
+    }
+    Ok(())
+}
+
+/// Packs laid out as a PC Engine CD's (SPEC.md §11): any track may be data, every data
+/// track goes into one stream, and stored pregaps are kept when they aren't generated.
+fn any_track_layout(system: System) -> bool {
+    matches!(system, System::Pcecd | System::Saturn)
 }
 
 /// Text in the second sector of a PC Engine CD's first data track (the boot sector's
@@ -363,13 +399,19 @@ fn write_data_track(game: &DiscGame, track: &disc::CdTrack, file: &Path, trim: b
     Ok((if trim { 2048 } else { sector_size }, mode, hex::encode(hash.finalize())))
 }
 
-/// What Beetle PCE Fast gives for sector `lba` in the gap before track `i` when the gap
-/// isn't stored (CDAccess_CHD.c, Read_Raw_Sector): silence, or an empty Mode 1 sector;
-/// up to 150 sectors before a data track that follows an audio track, silence.
-fn generated_gap_sector(toc: &disc::DiscToc, i: usize, lba: u64) -> [u8; cdsector::RAW] {
+/// What the reader gives for sector `lba` in the gap before track `i` when the gap isn't
+/// stored: silence, or an empty Mode 1 sector. Beetle PCE Fast (CDAccess_CHD.c,
+/// Read_Raw_Sector) also gives silence up to 150 sectors before a data track that follows
+/// an audio track; Yabasanshiro Beehive doesn't (SPEC.md §13).
+fn generated_gap_sector(system: System, toc: &disc::DiscToc, i: usize, lba: u64) -> [u8; cdsector::RAW] {
     let t = &toc.tracks[i];
     let mut kind = t.kind;
-    if t.start - lba > 150 && kind != TrackKind::Audio && i > 0 && toc.tracks[i - 1].kind == TrackKind::Audio {
+    if system == System::Pcecd
+        && t.start - lba > 150
+        && kind != TrackKind::Audio
+        && i > 0
+        && toc.tracks[i - 1].kind == TrackKind::Audio
+    {
         kind = TrackKind::Audio;
     }
     match kind {
@@ -378,10 +420,10 @@ fn generated_gap_sector(toc: &disc::DiscToc, i: usize, lba: u64) -> [u8; cdsecto
     }
 }
 
-/// How many sectors of each track's stored pregap a PC Engine CD pack must keep: none
-/// when the core would generate the same sectors itself (always so far for data tracks,
-/// and for silent audio pregaps), else all of them.
-fn pcecd_pregaps(game: &DiscGame) -> Result<Vec<u64>> {
+/// How many sectors of each track's stored pregap a PC Engine CD or Saturn pack must
+/// keep: none when the core would generate the same sectors itself (always so far for
+/// data tracks, and for silent audio pregaps), else all of them.
+fn stored_pregaps(game: &DiscGame) -> Result<Vec<u64>> {
     let mut reader = disc::DiscReader::open(&game.toc)?;
     let mut keep = Vec::with_capacity(game.toc.tracks.len());
     for (i, t) in game.toc.tracks.iter().enumerate() {
@@ -392,7 +434,7 @@ fn pcecd_pregaps(game: &DiscGame) -> Result<Vec<u64>> {
         let mut same = true;
         for lba in t.start - t.stored_pregap..t.start {
             let stored = reader.sector(t, lba)?;
-            let generated = generated_gap_sector(&game.toc, i, lba);
+            let generated = generated_gap_sector(game.system, &game.toc, i, lba);
             // A 2048-byte track (an ISO's) holds only user data, so only that can be
             // compared: the generated sector's, zero whether it's silence or empty Mode 1.
             let matches = match t.kind {
@@ -409,9 +451,10 @@ fn pcecd_pregaps(game: &DiscGame) -> Result<Vec<u64>> {
     Ok(keep)
 }
 
-/// A PC Engine CD's data tracks as written by [`write_pcecd_data`].
+/// A PC Engine CD's or Saturn's data tracks as written by [`write_all_data`].
 struct PceData {
     sector_size: u32,
+    mode: u8,
     sectors: u64,
     sha1: String,
     /// Sectors that don't rebuild from their user data: LBAs, and their raw bytes.
@@ -419,11 +462,13 @@ struct PceData {
     exception_bytes: Vec<u8>,
 }
 
-/// Writes every data track of a PC Engine CD (each from its kept pregap on) to `file`,
-/// back to back: when `trim`, 2048-byte user data, with any sector that doesn't rebuild
-/// exactly from it kept whole as an exception (up to [`MAX_EXCEPTIONS`]); else raw
-/// 2352-byte sectors.
-fn write_pcecd_data(game: &DiscGame, pregaps: &[u64], file: &Path, trim: bool) -> Result<PceData> {
+/// Writes every data track of a PC Engine CD or Saturn disc (each from its kept pregap
+/// on) to `file`, back to back: when `trim`, 2048-byte user data, with any sector that
+/// doesn't rebuild exactly from it kept whole as an exception (up to [`MAX_EXCEPTIONS`]);
+/// else raw 2352-byte sectors. A disc with a Mode 2 data track is never trimmed.
+fn write_all_data(game: &DiscGame, pregaps: &[u64], file: &Path, trim: bool) -> Result<PceData> {
+    let mode2 = game.toc.tracks.iter().any(|t| matches!(t.kind, TrackKind::Data { mode: 2, .. }));
+    let trim = trim && !mode2;
     let mut hash = Sha1::new();
     let mut out = BufWriter::new(File::create(file)?);
     let mut reader = disc::DiscReader::open(&game.toc)?;
@@ -462,7 +507,7 @@ fn write_pcecd_data(game: &DiscGame, pregaps: &[u64], file: &Path, trim: bool) -
         });
         if inexact {
             drop(out);
-            return write_pcecd_data(game, pregaps, file, false);
+            return write_all_data(game, pregaps, file, false);
         }
         result?;
         sectors += t.sectors() + pregap;
@@ -470,6 +515,7 @@ fn write_pcecd_data(game: &DiscGame, pregaps: &[u64], file: &Path, trim: bool) -
     out.flush()?;
     Ok(PceData {
         sector_size: if trim { 2048 } else { 2352 },
+        mode: if mode2 { 2 } else { 1 },
         sectors,
         sha1: hex::encode(hash.finalize()),
         exceptions,
@@ -491,14 +537,16 @@ fn pack_inner(
         let (kind, core) = match system {
             System::Megacd => ("Sega CD", "Genesis Plus GX"),
             System::Pcecd => ("PC Engine CD", "Beetle PCE Fast"),
+            System::Saturn => ("Saturn", "Yabasanshiro"),
             _ => ("MSU-MD", "Genesis Plus GX"),
         };
         bail!("{kind} packs need Vorbis audio (any quality but lossless): {core} can't play {}", codec.extension());
     }
     let audio_tracks: Vec<&disc::CdTrack> = game.toc.audio_tracks().collect();
-    let pregaps = if system == System::Pcecd { pcecd_pregaps(game)? } else { vec![0; game.toc.tracks.len()] };
+    let any_track = any_track_layout(system);
+    let pregaps = if any_track { stored_pregaps(game)? } else { vec![0; game.toc.tracks.len()] };
     let pregap_of = |t: &disc::CdTrack| -> u64 {
-        if system == System::Pcecd {
+        if any_track {
             pregaps[usize::from(t.number) - 1]
         } else {
             0
@@ -528,9 +576,9 @@ fn pack_inner(
     let compress = system != System::Megadrive;
     let mut exception_bytes = Vec::new();
     let disc_data = match game.toc.data_track() {
-        _ if system == System::Pcecd => {
+        _ if any_track => {
             check(cancel)?;
-            let d = write_pcecd_data(game, &pregaps, &data_file, true)?;
+            let d = write_all_data(game, &pregaps, &data_file, true)?;
             let exceptions = (!d.exceptions.is_empty()).then(|| Exceptions {
                 path: "disc/exceptions.bin".into(),
                 sectors: d.exceptions.clone(),
@@ -541,7 +589,7 @@ fn pack_inner(
                 path: "disc/data.zst".into(),
                 codec: DataCodec::ZstdSeekable,
                 sector_size: d.sector_size,
-                mode: 1,
+                mode: d.mode,
                 sectors: d.sectors,
                 sha1: d.sha1,
                 exceptions,

@@ -2,8 +2,8 @@
 
 Status: **draft**. Beehive packs MSU-1 games (ROM + data file + audio tracks) into a single `.hive` file.
 Sections 1–8 describe those MSU-1 packs; the same container also holds MSU-MD (§9), Sega CD
-(§10) and PC Engine CD (§11) disc packs, and pictures and game details for any of them (§12).
-PlayStation, Saturn and Dreamcast games are not packed as `.hive` (they stay `.chd`).
+(§10), PC Engine CD (§11) and Saturn (§13) disc packs, and pictures and game details for any of
+them (§12). PlayStation and Dreamcast games are not packed as `.hive` (they stay `.chd`).
 
 ## 1. Goals
 
@@ -371,3 +371,32 @@ Pictures are stored entries like every other. A tool that changes them rewrites 
 `manifest.json` first, every other entry copied byte for byte (still stored), the pictures
 last; checks the result (the manifest, each copied entry's CRC and size, each picture's
 SHA-1) and only then replaces the old file. `beehive verify` checks every picture's SHA-1.
+
+## 13. Disc packs: Sega Saturn
+
+A Saturn game is a CD image alone, usually `Game.cue` with its `.bin` files or `Game.chd`.
+Its pack is laid out exactly as a PC Engine CD's (§11), with `"system": "saturn"`, and is
+played by Yabasanshiro Beehive, which presents the disc as the Saturn core reads its `.chd`:
+frame address (FAD) = LBA + 150, each track's `start` its INDEX 01, the lead-out at
+`disc.end`.
+
+| Field | Rule |
+|---|---|
+| `system` | `"saturn"`. |
+| `rom` | Absent. |
+| `disc` | As §11: any track may be `"data"`, `disc.toc[].pregap` as there, `disc.data` every data track's stored sectors back to back, `disc.data.exceptions` as there. |
+| `disc.data.mode` | 1, or 2 when any data track is Mode 2; then `sector_size` is 2352. |
+| `tracks[]` | As §11. |
+
+A pregap's sectors the pack doesn't store are generated as silence before an audio track and
+as empty Mode 1 sectors (zero user data with their LBA's header, EDC and ECC) before a data
+track; unlike §11 there is no stretch of silence before a data track that follows audio.
+Saturn discs store a pregap of silence (150 sectors) before each audio track; packers leave
+those out. Discs with postgaps, or with a stored pregap before track 1, aren't packed.
+
+Beehive writes `disc.data` as `zstd-seekable` in frames of 256 KiB, and Vorbis audio only.
+The reader boots the pack like the `.chd`, with the same Saturn BIOS; `.m3u` lists of packs
+work, and change discs as the `.chd` files do.
+
+A disc is a Saturn's if the user data of its first data track's first sector starts with
+`SEGA SEGASATURN `.
