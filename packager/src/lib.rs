@@ -1,4 +1,5 @@
-//! Beehive: packs MSU-1, MSU-MD and Sega CD games into single `.hive` files. See SPEC.md in the repo root.
+//! Beehive: packs MSU-1, MSU-MD, Sega CD, PC Engine CD and Saturn games into single `.hive`
+//! files, and makes `.chd` files of disc games (PSP discs as DVD `.chd`s). See SPEC.md in the repo root.
 //!
 //! This library holds everything; `main.rs` is a thin command-line front end, and the
 //! desktop app (gui/) uses the same library.

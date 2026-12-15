@@ -36,7 +36,7 @@ use zip::{CompressionMethod, ZipWriter};
 /// File extensions of Mega Drive cartridge ROMs that MSU-MD games come as.
 pub const ROM_EXTENSIONS: [&str; 2] = ["md", "gen"];
 
-/// One disc game: an MSU-MD game (`rom` is its cartridge), or a Sega CD or PC Engine CD
+/// One disc game: an MSU-MD game (`rom` is its cartridge), or a Sega CD, PC Engine CD or Saturn
 /// game (no `rom`).
 #[derive(Debug, Clone)]
 pub struct DiscGame {

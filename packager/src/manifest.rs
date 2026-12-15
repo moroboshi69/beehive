@@ -20,7 +20,7 @@ pub struct Manifest {
     /// Which console the pack is for. Absent means SNES (packs from before this field).
     #[serde(default, skip_serializing_if = "System::is_snes")]
     pub system: System,
-    /// The cartridge ROM. Absent in Sega CD and PC Engine CD packs, where the disc is the game.
+    /// The cartridge ROM. Absent in Sega CD, PC Engine CD and Saturn packs, where the disc is the game.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rom: Option<RomEntry>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

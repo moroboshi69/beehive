@@ -31,6 +31,7 @@ pub fn system_repo(system: &str) -> Option<&'static str> {
         "psx" => "Sony_-_PlayStation",
         "saturn" => "Sega_-_Saturn",
         "dreamcast" => "Sega_-_Dreamcast",
+        "psp" => "Sony_-_PlayStation_Portable",
         _ => return None,
     })
 }

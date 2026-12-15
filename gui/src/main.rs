@@ -1,5 +1,5 @@
 //! Beehive desktop app: a player for `.hive` files (their music, contents and check), a
-//! library of them, and a queue of MSU-1, MSU-MD, Sega CD and PC Engine CD games to
+//! library of them, and a queue of MSU-1, MSU-MD, Sega CD, PC Engine CD and Saturn games to
 //! compress, each into its own `.hive`. All the work is the `beehive` library; this file
 //! only connects it to the window (ui/), which keeps the queue, playlists and settings.
 
@@ -43,7 +43,7 @@ fn audio_rate(preset: Preset) -> f64 {
 }
 /// Rough share of the data file left after zstd; FMV data varies a lot.
 const DATA_RATIO: f64 = 0.75;
-/// Rough share of a Sega CD or PC Engine CD data track (2048-byte sectors) left after zstd.
+/// Rough share of a Sega CD, PC Engine CD or Saturn data track (2048-byte sectors) left after zstd.
 const DISC_DATA_RATIO: f64 = 0.6;
 /// The share of a CD image a `.chd` is expected to keep (Saturn discs came to 56-68%).
 const CHD_RATIO: f64 = 0.65;
@@ -106,7 +106,7 @@ struct GameInfo {
     source_bytes: u64,
     data_bytes: Option<u64>,
     warnings: Vec<String>,
-    /// MSU-MD, Sega CD and PC Engine CD: their cores can't play FLAC, so Lossless packs this game at
+    /// MSU-MD, Sega CD, PC Engine CD and Saturn: their cores can't play FLAC, so Lossless packs this game at
     /// High.
     no_flac: bool,
     /// Estimated pack size at each quality step, by the step's name ("smallest" ...).
@@ -352,7 +352,8 @@ fn describe_msu1(id: usize, g: &MsuFolder) -> GameInfo {
 }
 
 /// The quality a game is packed at: Genesis Plus GX and Beetle PCE Fast have no FLAC
-/// decoder, so for MSU-MD, Sega CD and PC Engine CD games Lossless means High.
+/// decoder, nor does Yabasanshiro Beehive, so for MSU-MD, Sega CD, PC Engine CD and Saturn games
+/// Lossless means High.
 fn preset_for(game: &Game, preset: Preset) -> Preset {
     match game {
         Game::MsuMd(_) | Game::SegaCd(_) | Game::PceCd(_) | Game::Saturn(_) | Game::ChdOnly(_) | Game::Psp(_) => {
@@ -1740,7 +1741,7 @@ fn restore_saves(plan: Vec<(String, String)>) -> Result<usize, String> {
     cards::restore(&plan).map_err(|e| format!("{e:#}"))
 }
 
-/// The Sega CD and PC Engine CD BIOS files on the card, checked.
+/// The Sega CD, PC Engine CD and Saturn BIOS files on the card, checked.
 #[tauri::command(async)]
 fn bios_check(root: String) -> Vec<cards::Bios> {
     cards::bios_check(Path::new(&root))
@@ -2227,6 +2228,45 @@ mod tests {
         assert_eq!(info["noFlac"], true);
         assert_eq!(info["tracks"], 3);
         assert_eq!(preset_for(&games[0], Preset::Archival), Preset::High);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A Saturn disc shows as one, can be a .hive or a .chd, and never gets FLAC; a PSP
+    /// disc (made-up, no real game) as a .chd-only game.
+    #[test]
+    fn saturn_and_psp_games_are_listed() {
+        let dir = temp("saturn-psp");
+        let mut bin = Vec::new();
+        for i in 0..20u64 {
+            let mut user = vec![(i as u8).wrapping_mul(7); 2048];
+            if i == 0 {
+                user[..16].copy_from_slice(b"SEGA SEGASATURN ");
+            }
+            bin.extend(beehive::cdsector::mode1(i, &user));
+        }
+        std::fs::write(dir.join("Fake Saturn.bin"), bin).unwrap();
+        std::fs::write(
+            dir.join("Fake Saturn.cue"),
+            "FILE \"Fake Saturn.bin\" BINARY\n  TRACK 01 MODE1/2352\n    INDEX 01 00:00:00\n",
+        )
+        .unwrap();
+        let mut iso: Vec<u8> = (0..21 * 2048).map(|i| (i % 251) as u8).collect();
+        iso[16 * 2048] = 1;
+        iso[16 * 2048 + 1..16 * 2048 + 6].copy_from_slice(b"CD001");
+        iso[16 * 2048 + 8..16 * 2048 + 16].copy_from_slice(b"PSP GAME");
+        std::fs::write(dir.join("Fake PSP.iso"), iso).unwrap();
+
+        let games: Vec<Game> = find_games(&dir, false).unwrap().into_iter().map(|g| g.unwrap()).collect();
+        assert_eq!(games.len(), 2);
+        let info: Vec<serde_json::Value> = games.iter().map(|g| serde_json::to_value(describe(0, g)).unwrap()).collect();
+        let saturn = info.iter().find(|i| i["system"] == "saturn").unwrap();
+        assert_eq!(saturn["formats"], serde_json::json!(["hive", "chd"]));
+        assert_eq!(saturn["dataBytes"], 20 * 2048);
+        assert_eq!(saturn["noFlac"], true);
+        let psp = info.iter().find(|i| i["system"] == "psp").unwrap();
+        assert_eq!(psp["formats"], serde_json::json!(["chd"]));
+        assert_eq!(psp["sourceBytes"], 21 * 2048);
+        assert_eq!(crate::art::system_repo("psp"), Some("Sony_-_PlayStation_Portable"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

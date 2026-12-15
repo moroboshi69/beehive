@@ -39,7 +39,7 @@ enum Command {
         #[arg(long)]
         title: Option<String>,
     },
-    /// Write a CD image (.cue, .iso or Dreamcast .gdi) as a CHD file, like chdman createcd
+    /// Write a CD image (.cue, .iso or Dreamcast .gdi) as a CHD file, like chdman createcd, or a PSP .iso as a DVD CHD, like chdman createdvd
     Chd {
         /// The .cue, .iso or .gdi
         input: PathBuf,

@@ -44,7 +44,7 @@ impl std::error::Error for NotForBeehive {}
 impl Game {
     /// Opens one game: an `.msu`, a Mega Drive ROM, a CD image (`.chd`, `.cue`, `.iso` or
     /// `.gdi`: MSU-MD if a ROM of the same name is beside it, otherwise Sega CD, PC Engine
-    /// CD, PlayStation, Saturn or Dreamcast), or a folder holding one game.
+    /// CD, Saturn, PlayStation, Dreamcast or PSP), or a folder holding one game.
     pub fn open(path: &Path) -> Result<Game> {
         if path.is_file() {
             let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
@@ -61,7 +61,7 @@ impl Game {
         }
         let mut games = find_games(path, false)?;
         match games.len() {
-            0 => bail!("no MSU-1, MSU-MD, Sega CD or PC Engine CD game found in {}", path.display()),
+            0 => bail!("no MSU-1, MSU-MD, Sega CD, PC Engine CD, Saturn, PlayStation, Dreamcast or PSP game found in {}", path.display()),
             1 => games.remove(0).map_err(|p| anyhow::anyhow!("{}", p.message)),
             n => {
                 bail!("{} holds {n} games; pass one game's .msu, .md, .chd, .cue or .iso file instead", path.display())
@@ -261,7 +261,7 @@ pub fn open_any_file(path: &Path) -> Result<Game> {
         }
     }
     bail!(
-        "{} isn't part of a game Beehive can compress (an MSU-1, MSU-MD, Sega CD, PC Engine CD, PlayStation, Saturn or Dreamcast game)",
+        "{} isn't part of a game Beehive can compress (an MSU-1, MSU-MD, Sega CD, PC Engine CD, Saturn, PlayStation, Dreamcast or PSP game)",
         path.file_name().unwrap_or_default().to_string_lossy()
     )
 }
@@ -310,7 +310,7 @@ fn open_lone_disc(path: &Path) -> Result<Game> {
         .into()),
         Some(g) => Ok(Game::ChdOnly(g)),
         None => Err(NotForBeehive(format!(
-            "{} isn't a Sega CD, PC Engine CD, PlayStation, Saturn or Dreamcast disc",
+            "{} isn't a Sega CD, PC Engine CD, Saturn, PlayStation, Dreamcast or PSP disc",
             path.display()
         ))
         .into()),
@@ -320,7 +320,7 @@ fn open_lone_disc(path: &Path) -> Result<Game> {
 /// Every game in a folder (and its subfolders, if `recursive`), sorted by path: each
 /// `.msu` is an MSU-1 game, each Mega Drive ROM with a `.chd` of the same name is an
 /// MSU-MD game, and each other CD image (`.chd`, `.cue`, `.iso`, `.gdi`) that is a Sega CD,
-/// PC Engine CD, PlayStation, Saturn or Dreamcast disc is a game of that console (other
+/// PC Engine CD, Saturn, PlayStation, Dreamcast or PSP disc is a game of that console (other
 /// discs, and PlayStation, Saturn and Dreamcast `.chd` files, are left out quietly). An image
 /// that a `.chd` of the same name stands for, or that is one of a CUE sheet's files, isn't
 /// a game of its own. Games that can't be opened are returned as problems.

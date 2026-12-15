@@ -131,7 +131,7 @@ fn refuses_a_disc_that_isnt_sega_cd() {
     let chd = copy_disc(&dir, "test-disc-audio.chd");
     let err = Game::open(&chd).unwrap_err();
     assert!(
-        format!("{err:#}").contains("isn't a Sega CD, PC Engine CD, PlayStation, Saturn or Dreamcast disc"),
+        format!("{err:#}").contains("isn't a Sega CD, PC Engine CD, Saturn, PlayStation, Dreamcast or PSP disc"),
         "{err:#}"
     );
     let _ = std::fs::remove_dir_all(&dir);
