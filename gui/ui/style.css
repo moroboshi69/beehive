@@ -23,6 +23,7 @@
   --sys-psx: #5b6b7d;
   --sys-saturn: #3d4f9e;
   --sys-dreamcast: #e07a10;
+  --sys-psp: #2f6f8f;
   color-scheme: light dark;
 }
 
@@ -50,6 +51,7 @@
     --sys-psx: #a3b1c2;
     --sys-saturn: #8d9cf0;
     --sys-dreamcast: #ffad57;
+    --sys-psp: #7cc4e4;
   }
 }
 :root[data-theme="dark"] {
@@ -75,6 +77,7 @@
     --sys-psx: #a3b1c2;
     --sys-saturn: #8d9cf0;
     --sys-dreamcast: #ffad57;
+    --sys-psp: #7cc4e4;
 }
 :root[data-theme="light"] { color-scheme: light; }
 :root[data-theme="dark"] { color-scheme: dark; }
@@ -187,6 +190,7 @@ input[type=search], .text-input {
 .badge.sys-psx, .art.sys-psx, .dot.sys-psx { background: var(--sys-psx); }
 .badge.sys-saturn, .art.sys-saturn, .dot.sys-saturn { background: var(--sys-saturn); }
 .badge.sys-dreamcast, .art.sys-dreamcast, .dot.sys-dreamcast { background: var(--sys-dreamcast); }
+.badge.sys-psp, .art.sys-psp, .dot.sys-psp { background: var(--sys-psp); }
 .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--muted); }
 
 /* ---- Player: sidebar and content ---- */

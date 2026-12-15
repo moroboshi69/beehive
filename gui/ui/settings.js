@@ -171,7 +171,7 @@ function showAbout(check) {
     const span = el("span", "app-version", document.querySelector(".app-version")?.textContent || "");
     v.append(span);
     m.append(v);
-    m.append(el("p", null, "Compresses MSU-1, MSU-MD, Sega CD and PC Engine CD games into .hive files, and makes .chd files of disc games. Plays their music; the games themselves play in the Beehive emulator cores."));
+    m.append(el("p", null, "Compresses MSU-1, MSU-MD, Sega CD, PC Engine CD and Saturn games into .hive files, and makes .chd files of disc games, PSP discs too. Plays their music; the games themselves play in the Beehive emulator cores."));
     const by = el("p");
     by.append("Made by ", el("b", null, "Sean B. Moore"));
     m.append(by);
@@ -229,7 +229,7 @@ async function surveyAndPropose(path, exact, then) {
   let s;
   try { s = await invoke("survey_device", { path, exact }); } catch (e) { toast(String(e), true); return; }
   if (!s) {
-    toast(`No folder in ${baseName(path) || path} holds SNES, Mega Drive, Sega CD or PC Engine CD games, or is named for them.`, true);
+    toast(`No folder in ${baseName(path) || path} holds SNES, Mega Drive, Sega CD, PC Engine CD or Saturn games, or is named for them.`, true);
     return;
   }
   openModal((m) => {
@@ -237,7 +237,7 @@ async function surveyAndPropose(path, exact, then) {
     m.append(el("h2", null, "Folders on the device"));
     m.append(el("p", "muted small", s.os
       ? `This card has ${s.os}: each system's own folder is proposed when it's there. A system whose folder isn't is looked for by what the folders hold.`
-      : "No handheld system recognised on this card, so each folder is proposed for what it holds: .hive files, Sega CD or PC Engine CD discs (one is read), SNES or Mega Drive ROMs, or, for a folder holding none of these, its name."));
+      : "No handheld system recognised on this card, so each folder is proposed for what it holds: .hive files, Sega CD, PC Engine CD or Saturn discs (one is read), SNES or Mega Drive ROMs, or, for a folder holding none of these, its name."));
     const head = el("p");
     head.append("Roms folder ", pathChip(s.root, null));
     if (s.otherRoots.length) {
@@ -306,7 +306,7 @@ $("find-device-folders").addEventListener("click", () => findDeviceFolders());
 // ---------- the tour ----------
 
 const TOUR = [
-  { title: "Compress", view: "compress", text: "Add MSU-1, MSU-MD, Sega CD and PC Engine CD games with **+**, or drop their folders on the window. Beehive packs each into one **.hive** file, a fraction of the size, at the music quality you choose. Disc games can be made into **.chd** files instead." },
+  { title: "Compress", view: "compress", text: "Add MSU-1, MSU-MD, Sega CD, PC Engine CD and Saturn games with **+**, or drop their folders on the window. Beehive packs each into one **.hive** file, a fraction of the size, at the music quality you choose. Disc games can be made into **.chd** files instead." },
   { title: "Play", view: "player", text: "Every .hive's soundtrack plays in the **Music Player**: by game, or in playlists of your own. The **Library** lists every .hive and .chd in your folders, checks them, and finds their box art." },
   { title: "Send", view: "library", text: "Plug in your handheld's card and choose **Send to Device** in the Library. **Find folders…** works out where each system's games go on the card, and Beehive remembers each card after that. The games play in the **Beehive emulator cores**." },
 ];
