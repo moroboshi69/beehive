@@ -172,7 +172,7 @@ function showAbout(check) {
     const span = el("span", "app-version", document.querySelector(".app-version")?.textContent || "");
     v.append(span);
     m.append(v);
-    m.append(el("p", null, "Compresses MSU-1, MSU-MD, Sega CD, PC Engine CD and Saturn games into .hive files, and makes .chd files of disc games, PSP discs too. Plays their music; the games themselves play in the Beehive emulator cores."));
+    m.append(el("p", null, "Compresses MSU-1, MSU-MD, Sega CD, PC Engine CD and Saturn games into .hive files, and makes .chd files of PlayStation, Saturn, Dreamcast, PSP and other disc games. Plays their music; the games themselves play in the Beehive emulator cores."));
     const by = el("p");
     by.append("Made by ", el("b", null, "Sean B. Moore"));
     m.append(by);
@@ -309,7 +309,7 @@ $("find-device-folders").addEventListener("click", () => findDeviceFolders());
 // ---------- the tour ----------
 
 const TOUR = [
-  { title: "Compress", view: "compress", text: "Add MSU-1, MSU-MD, Sega CD, PC Engine CD and Saturn games with **+**, or drop their folders on the window. Beehive packs each into one **.hive** file, a fraction of the size, at the music quality you choose. Disc games can be made into **.chd** files instead." },
+  { title: "Compress", view: "compress", text: "Add games with **+**, or drop their files or folders on the window. MSU-1, MSU-MD, Sega CD, PC Engine CD and Saturn games become one **.hive** file each, a fraction of the size, at the music quality you choose. PlayStation, Dreamcast and PSP games become **.chd** files, and Sega CD, PC Engine CD and Saturn discs can too." },
   { title: "Play", view: "player", text: "Every .hive's soundtrack plays in the **Music Player**: by game, or in playlists of your own. **Files** lists every .hive and .chd in your folders, checks them, and finds their box art." },
   { title: "Send", view: "library", text: "Plug in your handheld's card and choose **Send to Device** in Files. **Find folders…** works out where each system's games go on the card, and Beehive remembers each card after that. The games play in the **Beehive emulator cores**." },
 ];

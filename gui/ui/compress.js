@@ -781,7 +781,9 @@ function formatMenu(item) {
     const only = el("div", "format-only", f[0] === "chd" ? ".chd only" : ".hive");
     only.title = f[0] === "chd"
       ? `${SYSTEMS[item.info.system] || "This"} discs are made into a .chd (no Beehive core plays them from a .hive)`
-      : item.info.system === "snes" ? "SNES MSU-1 games are made into a .hive" : "This game is a .chd already, so it can only become a .hive";
+      : item.info.system === "snes" ? "SNES MSU-1 games are made into a .hive"
+        : item.info.system === "megadrive" ? "Mega Drive MSU-MD games are made into a .hive"
+        : "This game is a .chd already, so it can only become a .hive";
     return only;
   }
   const sel = el("select", "quality-menu format-menu");

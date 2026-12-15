@@ -39,9 +39,9 @@ Emulators such as bsnes and Snes9x play these games, and so do flash carts on a 
 (the FXPak Pro, formerly SD2SNES). Because the audio is uncompressed, a single game is often
 1–2 GB, which is what Beehive shrinks.
 
-MSU-MD does the same for the Mega Drive / Genesis. The game ROM plays its music from a CD
-image (`.cue`/`.bin` or `.chd`) through the Mega CD's audio, and Beehive packs those games
-too.
+MSU-MD does the same for the Mega Drive / Genesis. The game ROM (`.md`) plays its music
+from a CD image beside it (a `.chd`) through the Mega CD's audio, and Beehive packs those
+games too.
 
 ## Status
 
@@ -53,7 +53,7 @@ The packager and the desktop app work, and the four emulator forks play `.hive` 
 - [x] Desktop app for the packager, for many games at once (in [gui/](gui/))
 - [x] MSU-MD packs (`.md` + `.chd`): packager, spec ([SPEC.md §9](SPEC.md)), and a Genesis Plus GX fork that plays them, at [moroboshi69/genesis-plus-gx-beehive](https://github.com/moroboshi69/genesis-plus-gx-beehive) (branch `beehive`)
 - [x] Desktop app: MSU-MD games
-- [x] Desktop app: a player for `.hive` files (playlists, library, extract), and updates from GitHub
+- [x] Desktop app: a Music Player for `.hive` files (playlists, a Library of systems and games, extract), and updates from GitHub
 - [x] Sega CD packs (`.chd`): packager, spec ([SPEC.md §10](SPEC.md)), the desktop app, and the same Genesis Plus GX fork
 - [x] PC Engine CD packs (`.chd`): packager, spec ([SPEC.md §11](SPEC.md)), the desktop app, and a Beetle PCE Fast fork that plays them, at [moroboshi69/beetle-pce-fast-beehive](https://github.com/moroboshi69/beetle-pce-fast-beehive) (branch `beehive`)
 - [x] Built-in CHD writer: any disc game (also PlayStation, Saturn and Dreamcast `.gdi`) can become a `.chd`, the same as chdman makes, with no chdman needed
@@ -178,9 +178,10 @@ read back and checked before it takes its name.
 
 ## CD images (.chd, .cue, .iso)
 
-Every disc game (MSU-MD, Sega CD, PC Engine CD, Saturn) can come as any of these, and packs
-the same way (PlayStation and Dreamcast games can't become a `.hive`, but can become a
-`.chd`; see below):
+Sega CD, PC Engine CD and Saturn games can come as any of these, and pack the same way;
+`.cue` + `.bin` (as Redump makes them) and `.chd` are by far the most common. MSU-MD games
+come as `.md` + `.chd`. PlayStation and Dreamcast games can't become a `.hive`, but can
+become a `.chd` (see below):
 
 - **`.chd`**, as made by chdman.
 - **`.cue`** with the files it names: one `.bin` for the whole disc, a `.bin` per track,
@@ -212,81 +213,119 @@ queue; PlayStation, Dreamcast and PSP games can only become a `.chd`.
 ## The desktop app
 
 The Beehive app makes `.hive` and `.chd` files, keeps them in a library, plays their music
-and copies them to a handheld's card. It has four pages, and the same habits on all of
-them: a click chooses something, ⌘-click adds or removes one, Shift-click takes a run, ⌘A
-takes everything shown and Esc lets go; a right-click opens the same menu as the row's ⋯
-button, where you clicked; and what can be undone (removing tracks, deleting a playlist,
-clearing the Compress list, a library folder) is done at once, with Undo in the message
-that follows. Settings › Keyboard shortcuts lists every key, and a tour shows the three
-things Beehive does the first time it opens.
+and copies them to a handheld's card. Its four pages are **Music Player**, **Files**,
+**Compress** and **Settings** (⌘1–⌘4), with the same habits on all of them: a click chooses
+something, ⌘-click adds or removes one, Shift-click takes a run, ⌘A takes everything shown
+and Esc lets go; a right-click opens the same menu as the row's ⋯ button, where you clicked;
+and what can be undone (removing tracks, deleting a playlist, clearing the Compress list, a
+library folder) is done at once, with Undo in the message that follows. Settings › Keyboard
+shortcuts lists every key, and a tour shows the three things Beehive does the first time it
+opens.
 
-- **Music Player.** Open Hive… opens a `.hive` or a `.chd` (or drop one on the window, or
-  double-click a `.hive` in Finder) to see the game's tracks; its box art, system, size,
-  space saved, music and the result of a full check of the file (like `beehive verify`)
-  stay at the top while the tracks scroll, beside a Now playing pane that follows the music. A `.chd`'s CD audio tracks play like a pack's.
-  The sidebar works like the Music app's. Its **Library** section has Recently opened,
-  **Systems** and **Games**, and each shows as a **grid** of box art, a **list**, or
-  **columns**: systems, then that system's games, then the chosen game's own page on the
-  right (its buttons, info panes and tracks). Columns are made wider or narrower by dragging their edge (a double-click puts one
-  back) and fold up to a thin strip with the ‹ in their heading. Each view keeps its own
-  layout and order (by name, system, most tracks, longest music, newest, recently played),
-  and in a grid or list "By system" puts a heading over each system's games; a slider sets
-  the size of the box art. Below are your **playlists**, each with a picture: a click on a
-  playlist's picture picks a game's box art or a picture file (a playlist of one game shows
-  that game's box art by itself). A playlist shows as a list of tracks or as a grid of its
-  games, where a click on a game shows its tracks. A click in the sidebar shows what's
-  clicked and nothing plays; a track plays on a double-click, and a game or playlist with
-  its Play or Shuffle button. Tracks, games and whole systems dragged onto a playlist are
-  added to it, and playlists are dragged up or down to reorder them; both sidebar groups
-  fold up with a click on their heading. "New playlist “Lunar”" makes a playlist under a
-  game's name in one click. **Compact lists** in Settings makes the rows smaller.
-  Tracks of a `.hive` opened from Finder join the Main Playlist. In a playlist, chosen tracks can be dragged to a new place
-  or removed with Delete. The search box finds games by name and tracks by name. **Extract…**
-  writes a game's files into a folder: the ROM, the data uncompressed (a Sega CD's data
-  track as an `.iso`) and the music as `.ogg`/`.flac`, or for an SNES game a playable MSU-1
-  folder. The playback bar on every page shows the playing game's box art (a click opens
-  the game), play/pause, previous/next, ±10 seconds, a scrub bar, shuffle, repeat (off,
-  all, one track), a sleep timer and the volume; the Mac's media keys work too. A track
-  that loops plays its loop twice and fades out (Settings changes this).
-- **Files** lists every `.hive` and `.chd` in the folders you add, with columns for
-  name, system, tracks, music, size, space saved, date added and whether the file checks
-  out; a click on a column's heading sorts by it, another turns the order round (or show
-  them as a grid of box art). The pane beside the list shows the chosen game (box art,
-  details, its tracks to play from) or a summary of the chosen games or the whole library.
-  The play button on a game's box art starts its music; the arrow shows its tracks. A
-  game's ⋯ menu has Play, Open in the Music Player, Info…, Add to playlist…, Change box
-  art…, Check this file, Extract…, Send to Device… and Show in Finder; the bar under several chosen games (or a right-click on one
-  of them) adds them to a playlist, sends, checks or moves them to the Trash, and the box
-  above the rows' arrows chooses every game shown. **Send to Device…** copies games to a handheld's card, in each
-  firmware's folder for its system, with or without box art, asks about games already on
-  the card and checks there's room, and then runs in the background with a progress bar
-  (if the card is pulled out, Send the rest finishes later). Games can also be dragged out
-  to Finder. The ⋯ menu in Files checks every file, finds duplicates, shows the library's
-  health, gets box art for every game, exports a list, and works with cards: Sync with a
-  card…, Check a card… and its BIOS files, and backing up and putting back a card's saves.
-- **Info** (from the Player's box art or a game's ⋯ menu) shows the game's box art, title
-  screen and screenshot, the name it was matched as, and everything about the file: its
-  system, ROM and data with their SHA-1, the disc's tracks, the music, every file inside
-  and the last check. A `.hive`'s pictures can be fetched again, replaced with a file of
-  your own, or removed; they are changed inside the `.hive` without repacking it.
-- **Compress** (New Hive…) is a queue of games. Click **+** and choose any file of a game
-  (its ROM, `.msu`, a `-N.pcm` track, a `.chd`, `.cue`, `.bin`, `.iso` or `.gdi`) to add
-  that game with all its files, or choose a folder to add every game in it; dropping files
-  and folders works too. **Make** chooses `.hive` or `.chd` for disc games, and each game
-  can have its own format and audio quality; PlayStation, Dreamcast and PSP games can only
-  become a `.chd`. Each game has a tick box (untick it to leave it out of the next
-  run) and details showing its files and how big each part should get. **Compress** works
-  through the ticked games, a few at a time (Settings), while bees build a hive at the
-  bottom of the window; discs named (Disc 1), (Disc 2)… become one game with an `.m3u`.
-  Finished games move below the waiting ones, and a summary lists each game's size before
-  and after. Each new `.hive` gets its box art, title screen and screenshot from
+### Music Player
+
+- **The sidebar** works like the Music app's. Its **Library** section has Recently opened,
+  Systems and Games; below it are your **playlists**, each with a picture, and New playlist.
+  A click shows what's clicked and nothing plays. Both groups fold up with a click on their
+  heading.
+- **Views.** Recently opened, Systems and Games each show as a **grid** of box art, a
+  **list**, or **columns**: systems, then that system's games, then the chosen game's own
+  page on the right. Columns are made wider or narrower by dragging their edge (a
+  double-click puts one back) and fold up to a thin strip with the ‹ in their heading. Each
+  view keeps its own layout and order (name, system, most tracks, longest music, newest,
+  recently played); in a grid or list "By system" puts a heading over each system's games,
+  and a slider sets the size of the box art.
+- **A game's page** (from a click on a game, Open Hive…, a `.hive` or `.chd` dropped on the
+  window or double-clicked in Finder) shows its box art (a click opens Info), Play,
+  Shuffle, Playlist, Extract, Finder and Info, and two panes: This game (size, space saved,
+  music, audio, and a full check of the file like `beehive verify`) and Now playing. Below
+  are its tracks; a `.chd`'s CD audio tracks play like a pack's. **Extract…** writes the
+  game's files into a folder: the ROM, the data uncompressed (a Sega CD's data track as an
+  `.iso`) and the music as `.ogg`/`.flac`, or for an SNES game a playable MSU-1 folder.
+- **Tracks.** A click chooses a track and a double-click plays it. Tracks, games and whole
+  systems dragged onto a playlist in the sidebar are added to it; the right-click menu adds
+  them too, and "New playlist “Lunar”" makes a playlist under a game's name in one click.
+- **Playlists** show as a list of tracks or as a grid of their games (a click on a game
+  shows its tracks). A click on a playlist's picture picks a game's box art or a picture
+  file; a playlist of one game shows that game's box art by itself. In a playlist, chosen
+  tracks are dragged to a new place or removed with Delete, and playlists are dragged up or
+  down in the sidebar to reorder them. Tracks of a `.hive` opened from Finder join the Main
+  Playlist.
+- **Search** finds games by name and tracks by name. **Compact lists** in Settings makes
+  the rows smaller.
+- **The playback bar** on every page shows the playing game's box art (a click opens the
+  game), play/pause, previous/next, ±10 seconds, a scrub bar, shuffle, repeat (off, all,
+  one track), a sleep timer and the volume; the Mac's media keys work too. A track that
+  loops plays its loop twice and fades out (Settings changes this).
+
+### Files
+
+- **The list** shows every `.hive` and `.chd` in the folders you add, with columns for name,
+  system, tracks, music, size, space saved, date added and whether the file checks out; a
+  click on a column's heading sorts by it, another turns the order round. It can also show
+  as a grid of box art. The box above the rows' arrows chooses every game shown.
+- **The pane** beside the list shows the chosen game (box art, details, its tracks to play
+  from) or a summary of the chosen games or the whole library. The play button on a game's
+  box art starts its music; the arrow shows its tracks.
+- **A game's ⋯ menu** has Play, Open in the Music Player, Info…, Add to playlist…, Change box
+  art…, Check this file, Extract…, Send to Device… and Show in Finder. The bar under several
+  chosen games (or a right-click on one of them) adds them to a playlist, sends, checks or
+  moves them to the Trash.
+- **Send to Device…** copies games to a handheld's card, in each firmware's folder for its
+  system, with or without box art. It asks about games already on the card, checks there's
+  room, and runs in the background with a progress bar (if the card is pulled out, Send the
+  rest finishes later). Games can also be dragged out to Finder.
+- **The ⋯ menu at the top** checks every file, finds duplicates, shows the library's health,
+  gets box art for every game, exports a list, and works with cards: Sync with a card…,
+  Check a card… and its BIOS files, and backing up and putting back a card's saves.
+- **Info** (from a game's box art or its ⋯ menu) shows the game's box art, title screen and
+  screenshot, the name it was matched as, and everything about the file: its system, ROM
+  and data with their SHA-1, the disc's tracks, the music, every file inside and the last
+  check. A `.hive`'s pictures can be fetched again, replaced with a file of your own, or
+  removed; they are changed inside the `.hive` without repacking it.
+
+### Compress
+
+- **Adding games.** Click the **+** (or New Hive…, ⌘N) and choose any file of a game, or a
+  folder to add every game in it (with "Include subfolders", its folders too); dropping
+  files and folders works as well. The empty page lists what each system takes:
+
+  | System | Becomes | Add |
+  |---|---|---|
+  | SNES MSU-1 | `.hive` | `.msu` + `.sfc` + `.pcm` (the game's folder) |
+  | Mega Drive MSU-MD | `.hive` | `.md` + `.chd` |
+  | Sega CD, PC Engine CD, Saturn | `.hive` or `.chd` | `.cue` + `.bin`, or a `.chd` (only to `.hive`) |
+  | PlayStation | `.chd` | `.cue` + `.bin` |
+  | Dreamcast | `.chd` | `.gdi` |
+  | PSP | `.chd` (DVD) | `.iso` |
+
+  Older sets (a `.cue` with `.iso` and `.wav` tracks, a lone `.iso`) are taken too; see
+  [CD images](#cd-images-chd-cue-iso).
+- **Make** chooses `.hive` or `.chd` for the games that can be either, and each game can
+  have its own format and audio quality. Each game has a tick box (untick it to leave it out
+  of the next run) and details showing its files and how big each part should get.
+- **Compress** works through the ticked games, a few at a time (Settings), while bees build
+  a hive at the bottom of the window. Discs named (Disc 1), (Disc 2)… become one game: the
+  discs go in a hidden folder named after it, with an `.m3u` beside it. Finished games move
+  below the waiting ones, and a summary lists each game's size before and after.
+- Each new `.hive` gets its box art, title screen and screenshot from
   [libretro-thumbnails](https://github.com/libretro-thumbnails), stored inside it (the
   emulator cores ignore them). Settings can also watch a folder and compress the games put
   in it.
-- **Settings**: General (appearance, the page to open on, keyboard shortcuts, the tour),
-  Library (its folders, watching them for changes), Folders (where new files go, for every
-  system, and what to do when a game is already on a card), Compressing, Music Player,
-  Updates, and About.
+
+### Settings
+
+- **General**: appearance, the page to open on, keyboard shortcuts and the tour.
+- **Library**: the folders Files and the Music Player list games from, and watching them
+  for changes.
+- **Folders**: where new files go, for every system, and what to do when a game is already
+  on the device.
+- **Compressing**: games at once, what to do when a file already exists, pictures in new
+  `.hive` files, grouping multi-disc games, moving originals to the Trash, a notification
+  when compressing finishes, and a folder to watch.
+- **Music Player**: box art, looping tracks, fade-out, compact lists, resuming where you
+  left off, and what happens when a game's music ends.
+- **Updates** and **About**.
 
 The app checks GitHub for a newer release when it starts (Settings can turn this off) and
 offers to install it. Releases are built by `.github/workflows/release.yml` when a version

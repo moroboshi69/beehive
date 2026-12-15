@@ -127,12 +127,34 @@
         <!-- Nothing queued yet: one big drop zone -->
         <section id="empty" class="drop" tabindex="-1">
           <div class="drop-inner">
-            <button class="plus-big add-games" aria-label="Add games" title="Add games">+</button>
+            <button class="plus-big add-games" aria-label="Add games" title="Add games"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" fill="none"/></svg></button>
             <p class="drop-title">Add games to compress</p>
-            <p class="drop-sub" data-rich>Click [[+]] to add a file or folder to the queue or drag files and folders here.</p>
-            <p class="drop-sub small" data-rich>((.hive)) MSU-1 ((SNES)) · MSU-MD ((Mega Drive)) · ((Sega CD)) · ((PC Engine CD)) · ((Saturn))</p>
-            <p class="drop-sub small" data-rich>((.chd)) ((PlayStation)) · ((Saturn)) · ((Dreamcast)) · ((PSP)) · and any disc game above</p>
-            <label class="check"><input type="checkbox" class="recursive"> Include subfolders when adding a folder</label>
+            <p class="drop-sub">Drop files or folders here, or click the button above</p>
+            <div class="formats">
+              <div class="format-card">
+                <div class="format-head"><b>.hive</b><span>game and music in one file</span></div>
+                <div class="format-rows">
+                <span class="ft-sys">SNES MSU-1</span><span class="ft-files"><span class="ft-pair"><code>.msu</code><i>+</i><code>.sfc</code><i>+</i><code>.pcm</code></span></span>
+                <span class="ft-sys">Mega Drive MSU-MD</span><span class="ft-files"><span class="ft-pair"><code>.md</code><i>+</i><code>.chd</code></span></span>
+                <span class="ft-sys">Sega CD</span><span class="ft-files"><span class="ft-pair"><code>.cue</code><i>+</i><code>.bin</code></span><span class="ft-or">or</span><code>.chd</code></span>
+                <span class="ft-sys">PC Engine CD</span><span class="ft-files"><span class="ft-pair"><code>.cue</code><i>+</i><code>.bin</code></span><span class="ft-or">or</span><code>.chd</code></span>
+                <span class="ft-sys">Saturn</span><span class="ft-files"><span class="ft-pair"><code>.cue</code><i>+</i><code>.bin</code></span><span class="ft-or">or</span><code>.chd</code></span>
+                </div>
+              </div>
+              <div class="format-card">
+                <div class="format-head"><b>.chd</b><span>compressed disc image</span></div>
+                <div class="format-rows">
+                <span class="ft-sys">PlayStation</span><span class="ft-files"><span class="ft-pair"><code>.cue</code><i>+</i><code>.bin</code></span></span>
+                <span class="ft-sys">Saturn</span><span class="ft-files"><span class="ft-pair"><code>.cue</code><i>+</i><code>.bin</code></span></span>
+                <span class="ft-sys">Sega CD</span><span class="ft-files"><span class="ft-pair"><code>.cue</code><i>+</i><code>.bin</code></span></span>
+                <span class="ft-sys">PC Engine CD</span><span class="ft-files"><span class="ft-pair"><code>.cue</code><i>+</i><code>.bin</code></span></span>
+                <span class="ft-sys">Dreamcast</span><span class="ft-files"><code>.gdi</code></span>
+                <span class="ft-sys">PSP</span><span class="ft-files"><code>.iso</code></span>
+                </div>
+              </div>
+            </div>
+            <p class="drop-sub small"><code>.m3u</code> files will be created for multi-disc games</p>
+            <label class="switch-line"><input type="checkbox" class="recursive switch" role="switch"> Include subfolders when adding a folder</label>
           </div>
         </section>
 
@@ -188,7 +210,7 @@
           </div>
         </section>
         <section id="make-card" class="card make-card">
-            <div class="card-head"><h2>Make <button class="info-i" data-short="What to make of disc games: a ((.hive)) or a ((.chd))." data-long="((.hive)) Smaller. The music is compressed at the quality you chose. Plays in the Beehive emulator cores (Snes9x, Genesis Plus GX and Beetle PCE Fast Beehive).|((.chd)) The whole disc, unchanged. Plays in any emulator that reads CHD.|--|Only games that come as ((.cue)) or ((.iso)) files can be either. Each game in the queue can also have its own choice."></button></h2><span class="muted" id="make-count"></span></div>
+            <div class="card-head"><h2>Make <button class="info-i" data-short="What to make of disc games: a ((.hive)) or a ((.chd))." data-long="((.hive)) Smaller. The music is compressed at the quality you chose. Plays in the Beehive emulator cores (Snes9x, Genesis Plus GX, Beetle PCE Fast and Yabasanshiro Beehive).|((.chd)) The whole disc, unchanged. Plays in any emulator that reads CHD.|--|Sega CD, PC Engine CD and Saturn games that come as ((.cue)) + ((.bin)) can be either.|PlayStation, Dreamcast and PSP games always become a ((.chd)); MSU-1 and MSU-MD games, and games that are a ((.chd)) already, always become a ((.hive)).|Each game in the queue can also have its own choice."></button></h2><span class="muted" id="make-count"></span></div>
             <div class="make-choice" role="radiogroup" aria-label="What to make of disc games">
               <label title="A .hive: the music recompressed at the quality above, for Beehive's own cores"><input type="radio" name="make" value="hive" id="make-hive"> .hive</label>
               <label title="A .chd: the whole CD image, lossless, as chdman makes it; any emulator that reads CHD plays it"><input type="radio" name="make" value="chd" id="make-chd"> .chd</label>

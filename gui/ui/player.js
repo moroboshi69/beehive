@@ -2301,6 +2301,8 @@ const SHORTCUTS = [
   ["⌘A / Esc", "Choose everything shown / let go"],
   ["Delete", "Remove the chosen tracks from a playlist"],
   ["Double-click", "Play a track (a click chooses it; a click in the sidebar shows what's clicked)"],
+  ["Drag", "Tracks, games or a whole system onto a playlist in the sidebar to add them; a playlist up or down to reorder"],
+  ["Drag / double-click a column's edge", "Make a column wider or narrower / back to its usual width"],
   ["Right-click", "The same menu as the ⋯ button, where you clicked"],
   ["S / R", "Shuffle on or off / change repeat"],
   ["⌘O", "Open a .hive or .chd"],
