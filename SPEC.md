@@ -3,7 +3,7 @@
 Status: **draft**. Beehive packs MSU-1 games (ROM + data file + audio tracks) into a single `.hive` file.
 Sections 1–8 describe those MSU-1 packs; the same container also holds MSU-MD (§9), Sega CD
 (§10), PC Engine CD (§11) and Saturn (§13) disc packs, and pictures and game details for any of
-them (§12). PlayStation and Dreamcast games are not packed as `.hive` (they stay `.chd`).
+them (§12). PlayStation, Dreamcast and PSP games are not packed as `.hive` (they stay `.chd`).
 
 ## 1. Goals
 

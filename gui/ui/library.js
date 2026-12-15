@@ -82,18 +82,32 @@ function sortBy(key) {
 // The Library's games in the order it shows them: what Previous/Next game steps through.
 function libraryOrder() {
   const s = SORTS[sortKey()], dir = sortDir();
-  const group = settings.libraryGroup ? bySystem : () => 0;
-  return (library.entries || []).slice().sort((a, b) => group(a, b) || dir * s.cmp(a, b) || byTitle(a, b));
+  return (library.entries || []).slice().sort((a, b) => dir * s.cmp(a, b) || byTitle(a, b));
 }
 
 // The list's column headings (list view), lined up with its rows.
 const COLUMNS = [["name", "Name"], ["system", "System"], ["tracks", "Tracks"], ["music", "Music"], ["size", "Size"], ["saved", "Saved"], ["added", "Added"], ["checked", "✓"]];
-function libHead(showSystem) {
-  const h = el("div", `lib-head${showSystem ? "" : " no-sys"}`);
+function libHead() {
+  const h = el("div", "lib-head");
   h.setAttribute("role", "row");
-  h.append(el("span"), el("span"));
+  // Above the rows' arrows: choose every game shown, or let them all go.
+  const shown = shownEntries();
+  const n = shown.filter((e) => libSel.has(e.path)).length;
+  const all = !!shown.length && n === shown.length;
+  const ca = el("button", `choose-all${n ? " on" : ""}`, all ? "✓" : n ? "–" : "");
+  ca.title = all ? "Let go of every game (Esc)" : `Choose all ${plural(shown.length, "shown game")} (⌘A)`;
+  ca.setAttribute("aria-label", ca.title);
+  ca.setAttribute("aria-pressed", all ? "true" : n ? "mixed" : "false");
+  ca.addEventListener("click", (e) => {
+    e.stopPropagation();
+    // What's chosen now, not when the list was drawn (it isn't drawn again on a click).
+    const now = shownEntries();
+    if (now.length && now.every((x) => libSel.has(x.path))) { libSel.clear(); libAnchor = null; }
+    else for (const x of now) libSel.add(x.path);
+    showChosen();
+  });
+  h.append(ca, el("span"));
   for (const [key, label] of COLUMNS) {
-    if (key === "system" && !showSystem) continue;
     const b = el("button", `lib-col c-${key}${sortKey() === key ? " on" : ""}`);
     b.append(el("span", null, label));
     if (sortKey() === key) b.insertAdjacentHTML("beforeend", `<svg class="sort-arrow${sortDir() < 0 ? " down" : ""}" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 14l5-5 5 5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>`);
@@ -332,11 +346,14 @@ function renderLibrary() {
   $("library-folders").classList.add("hidden");
   $("library-sort").value = sortKey();
   $("library-sort").classList.toggle("hidden", settings.libraryView !== "grid");
-  $("library-group").setAttribute("aria-pressed", String(!!settings.libraryGroup));
   $("library-as-list").setAttribute("aria-pressed", String(settings.libraryView !== "grid"));
   $("library-as-grid").setAttribute("aria-pressed", String(settings.libraryView === "grid"));
   const list = $("library-list");
+  const scroller = list.closest(".content");
+  const keepTop = scroller ? scroller.scrollTop : 0;
+  list.style.minHeight = `${list.offsetHeight}px`;
   list.replaceChildren();
+  requestAnimationFrame(() => { list.style.minHeight = ""; });
   const entries = library.entries || [];
   const shown = shownEntries();
   const total = entries.reduce((s, e) => s + e.bytes, 0);
@@ -379,45 +396,21 @@ function renderLibrary() {
     none.append(go);
     list.append(none);
   }
-  // By system: a heading per system. Any other order: one list.
+  // One list in the chosen order; the System column sorts by system (then by name).
   const order = libraryOrder().filter((e) => shown.includes(e));
-  const groups = settings.libraryGroup
-    ? SYSTEM_ORDER.map((sys) => [sys, order.filter((e) => e.system === sys)]).filter(([, g]) => g.length)
-    : [[null, order]];
-  if (order.length && settings.libraryView !== "grid") list.append(libHead(!settings.libraryGroup));
-  for (const [sys, games] of groups) {
-    if (!games.length) continue;
-    const group = el("section", "lib-group");
-    const closed = sys && libClosed.has(sys);
-    if (sys) {
-      const h = el("h3", `section-title lib-group-head${closed ? " closed" : ""}`);
-      h.tabIndex = 0;
-      h.setAttribute("role", "button");
-      h.setAttribute("aria-expanded", String(!closed));
-      h.title = closed ? "Show these games" : "Hide these games";
-      const chev = el("span", `lib-group-chevron expander${closed ? "" : " open"}`);
-      chev.innerHTML = CHEVRON;
-      h.append(chev, systemBadge(sys), ` ${plural(games.length, "game")}`);
-      const flip = () => {
-        if (libClosed.has(sys)) libClosed.delete(sys); else libClosed.add(sys);
-        save("libraryClosed", [...libClosed]);
-        renderLibrary();
-      };
-      h.addEventListener("click", flip);
-      h.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); flip(); } });
-      group.append(h);
-    }
-    if (closed) { list.append(group); continue; }
-    const grid = settings.libraryView === "grid";
+  const grid = settings.libraryView === "grid";
+  if (order.length) {
+    if (!grid) list.append(libHead());
     const ul = el("ul", grid ? "lib-grid" : "lib-list");
-    for (const g of games) {
-      ul.append(grid ? libCard(g) : libRow(g, !sys));
+    for (const g of order) {
+      ul.append(grid ? libCard(g) : libRow(g));
       if (!grid && libOpen.has(g.path)) ul.append(libTracks(g));
     }
-    group.append(ul);
-    list.append(group);
+    list.append(ul);
   }
   renderLibDetails();
+  // Drawn again in place: the list keeps where it was scrolled to.
+  if (scroller) scroller.scrollTop = keepTop;
 }
 
 // ---------- the details pane ----------
@@ -546,8 +539,6 @@ function gameDetails(box, g) {
 // everything from the last one clicked, ⌘A takes every game shown, Esc or a click on
 // empty space lets go. The art box on the left opens a game in the Player.
 const libSel = new Set();
-// The systems whose games are hidden (their heading clicked), kept between runs.
-const libClosed = new Set(saved("libraryClosed", []));
 let libAnchor = null;
 
 function selectedEntries() {
@@ -558,7 +549,7 @@ function clearSelection() {
   if (!libSel.size) return;
   libSel.clear();
   libAnchor = null;
-  renderLibrary();
+  showChosen();
 }
 
 function pickRow(g, e) {
@@ -583,10 +574,37 @@ function pickRow(g, e) {
     libSel.add(g.path);
     libAnchor = g.path;
   }
-  renderLibrary();
-  // Keep the keyboard where the click was.
+  showChosen();
+  // Keep the keyboard where the click was, without moving the list.
   const row = [...document.querySelectorAll("#library-list [data-path]")].find((r) => r.dataset.path === g.path);
-  if (row) row.focus();
+  if (row) row.focus({ preventScroll: true });
+}
+
+// After the choice changes: the rows' marks, the bar and the pane change; the list
+// itself isn't drawn again, so nothing on screen moves.
+function showChosen() {
+  for (const r of document.querySelectorAll("#library-list [data-path]")) {
+    const on = libSel.has(r.dataset.path);
+    r.classList.toggle("selected", on);
+    r.setAttribute("aria-selected", String(on));
+  }
+  renderSelBar();
+  renderLibDetails();
+  markChooseAll();
+}
+
+// The heading's choose-all button follows the choice.
+function markChooseAll() {
+  const ca = document.querySelector("#library-list .choose-all");
+  if (!ca) return;
+  const shown = shownEntries();
+  const n = shown.filter((e) => libSel.has(e.path)).length;
+  const all = !!shown.length && n === shown.length;
+  ca.textContent = all ? "✓" : n ? "–" : "";
+  ca.classList.toggle("on", !!n);
+  ca.title = all ? "Let go of every game (Esc)" : `Choose all ${plural(shown.length, "shown game")} (⌘A)`;
+  ca.setAttribute("aria-label", ca.title);
+  ca.setAttribute("aria-pressed", all ? "true" : n ? "mixed" : "false");
 }
 
 function renderSelBar() {
@@ -594,8 +612,8 @@ function renderSelBar() {
   const have = new Set((library.entries || []).map((e) => e.path));
   for (const p of [...libSel]) if (!have.has(p)) libSel.delete(p);
   const list = selectedEntries();
-  $("library-selbar").classList.toggle("hidden", !list.length || currentView !== "library");
-  document.body.classList.toggle("has-selbar", !!list.length && currentView === "library");
+  $("library-selbar").classList.toggle("hidden", !list.length);
+  if (currentView === "library") document.body.classList.toggle("has-selbar", !!list.length);
   if (!list.length) return;
   $("library-selcount").textContent = list.length === 1 ? `${list[0].title} · ${bytes(list[0].bytes)}`
     : `${plural(list.length, "game")} chosen · ${bytes(list.reduce((s, e) => s + e.bytes, 0))}`;
@@ -698,21 +716,29 @@ async function playGame(path) {
   play(info.tracks.map((t) => trackItem(info, t)), 0, { kind: "hive", path });
 }
 
-async function addGameToPlaylist(anchor, g) {
-  // A multi-disc game: every disc's tracks.
-  const infos = [];
-  for (const f of g.discs && g.discs.length ? g.discs : [g.path]) {
-    const info = await hiveInfo(f);
-    if (!info) return;
-    infos.push(info);
+async function addGameToPlaylist(anchor, g) { return addGamesToPlaylist(anchor, [g]); }
+
+// Every track of these games, in the Library's order (a multi-disc game: every disc's),
+// to a playlist chosen from the menu. A game that can't be opened is left out.
+async function addGamesToPlaylist(anchor, games) {
+  const items = [];
+  const left = [];
+  for (const g of games) {
+    let ok = true;
+    for (const f of g.discs && g.discs.length ? g.discs : [g.path]) {
+      const info = await hiveInfo(f);
+      if (!info) { ok = false; break; }
+      items.push(...info.tracks.map((t) => trackItem(info, t)));
+    }
+    if (!ok) left.push(g.title);
   }
-  const items = infos.flatMap((info) => info.tracks.map((t) => trackItem(info, t)));
-  if (!items.length) { toast(`${g.title} has no music tracks.`, false, 3000); return; }
+  if (!items.length) { toast(games.length === 1 ? `${games[0].title} has no music tracks.` : "These games have no music tracks.", false, 3000); return; }
+  if (left.length) toast(`Left out ${left.length === 1 ? left[0] : plural(left.length, "game")}: couldn't open it`, true, 6000);
   playlistMenu(anchor, items);
 }
 
-function libRow(g, showSystem) {
-  const li = el("li", `lib-row${showSystem ? "" : " no-sys"}${libSel.has(g.path) ? " selected" : ""}${isPlayingGame(g) ? " now-playing" : ""}`);
+function libRow(g) {
+  const li = el("li", `lib-row${libSel.has(g.path) ? " selected" : ""}${isPlayingGame(g) ? " now-playing" : ""}`);
   li.dataset.path = g.path;
   li.setAttribute("aria-selected", String(libSel.has(g.path)));
   li.tabIndex = 0;
@@ -728,7 +754,7 @@ function libRow(g, showSystem) {
   title.append(nowPlayingMark(g), el("span", null, g.title));
   name.append(title, el("div", "game-sub", [discCount(g), g.path].filter(Boolean).join(" · ")));
   const cells = [name];
-  if (showSystem) { const sc = el("div", "c-system"); sc.append(systemBadge(g.system)); cells.push(sc); }
+  const sc = el("div", "c-system"); sc.append(systemBadge(g.system)); cells.push(sc);
   cells.push(el("div", "num muted c-tracks", g.tracks ? String(g.tracks) : "—"));
   cells.push(el("div", "num muted c-music", g.tracks ? duration(g.seconds) : "—"));
   cells.push(el("div", "num c-size", bytes(g.bytes)));
@@ -841,6 +867,7 @@ function libCard(g) {
 function chosenMenu(anchor) {
   const list = selectedEntries();
   showMenu(anchor, [
+    { label: `Add ${plural(list.length, "game")} to playlist…`, action: () => addGamesToPlaylist(anchor, list) },
     { label: `Send ${plural(list.length, "game")} to Device…`, action: () => sendDialog(list) },
     { label: `Check ${plural(list.length, "file")}`, action: () => checkAll(list) },
     { label: "Move to Trash…", action: () => trashChosen(list) },
@@ -1547,10 +1574,11 @@ function sendFailures(failed) {
 
 $("sel-send").addEventListener("click", () => sendDialog(selectedEntries()));
 $("sel-check").addEventListener("click", () => checkAll(selectedEntries()));
+$("sel-playlist").addEventListener("click", (e) => { e.stopPropagation(); addGamesToPlaylist($("sel-playlist"), selectedEntries()); });
 $("sel-trash").addEventListener("click", () => trashChosen(selectedEntries()));
 $("sel-clear").addEventListener("click", clearSelection);
 // A click on empty space in the list lets go of the chosen games.
-$("view-library").addEventListener("click", (e) => { if (!e.target.closest(".lib-row, .lib-card, .lib-tracks, .lib-group-head, .lib-head, .lib-details, .send-bar, button, a, input, select, label, .sel-bar, .chip, .menu, .modal")) clearSelection(); });
+$("view-library").addEventListener("click", (e) => { if (!e.target.closest(".lib-row, .lib-card, .lib-tracks, .lib-head, .lib-details, .send-bar, button, a, input, select, label, .sel-bar, .chip, .menu, .modal")) clearSelection(); });
 document.addEventListener("keydown", (e) => {
   if (currentView !== "library" || !$("modal-veil").classList.contains("hidden")) return;
   const t = e.target;
@@ -1579,7 +1607,11 @@ function libraryFoldersDialog() {
           const d = await chooseFolder("Use this folder instead", f);
           if (d) { saveSetting("libraryFolders", settings.libraryFolders.map((x) => (x === f ? d : x))); draw(); scanLibrary(); }
         };
-        const remove = () => { saveSetting("libraryFolders", settings.libraryFolders.filter((x) => x !== f)); draw(); scanLibrary(); };
+        const remove = () => {
+          const before = settings.libraryFolders.slice();
+          saveSetting("libraryFolders", settings.libraryFolders.filter((x) => x !== f)); draw(); scanLibrary();
+          toast(`The Library stopped looking in ${baseName(f)}`, false, 8000, { label: "Undo", run: () => { saveSetting("libraryFolders", before); draw(); scanLibrary(); } });
+        };
         li.append(pathChip(f, swap, [{ label: "Stop looking here", action: remove }]), el("span", "muted small grow", pathText(f)), iconButton(`Stop looking in ${f}`, "×", remove));
         ul.append(li);
       }
@@ -1603,7 +1635,6 @@ for (const [id, v] of [["library-as-list", "list"], ["library-as-grid", "grid"]]
   $(id).addEventListener("click", () => { if (settings.libraryView !== v) { saveSetting("libraryView", v); renderLibrary(); } });
 }
 $("library-sort").addEventListener("change", (e) => { saveSetting("librarySort", e.target.value); saveSetting("librarySortDir", 0); renderLibrary(); });
-$("library-group").addEventListener("click", () => { saveSetting("libraryGroup", !settings.libraryGroup); renderLibrary(); });
 $("library-more").addEventListener("click", (e) => {
   e.stopPropagation();
   const shown = shownEntries();
@@ -1648,7 +1679,6 @@ async function showInLibrary(path) {
   }
   const e = library.entries.find((x) => x.path === path);
   if ($("library-filter").value) { $("library-filter").value = ""; save("libraryFilter", ""); }
-  if (libClosed.has(e.system)) { libClosed.delete(e.system); save("libraryClosed", [...libClosed]); }
   libSel.clear();
   libSel.add(path);
   libAnchor = path;

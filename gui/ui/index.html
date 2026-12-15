@@ -50,6 +50,10 @@
       </div>
     </aside>
     <div class="content" id="player-content"></div>
+    <div id="player-selbar" class="sel-bar hidden" role="toolbar" aria-label="Chosen tracks">
+      <span class="sel-text"><span id="player-selcount" class="sel-count"></span><span id="player-selhint" class="muted small"></span></span>
+      <span class="sel-actions" id="player-selactions"></span>
+    </div>
   </section>
 
   <!-- ============ Library ============ -->
@@ -71,8 +75,8 @@
             <option value="noart">Without box art</option>
           </select>
           <select id="library-sort" class="select" aria-label="Sort the library" title="The grid's order (in the list, click a column's heading)">
-            <option value="name">By name</option>
-            <option value="system">By system</option>
+            <option value="name">Name</option>
+            <option value="system">System</option>
             <option value="tracks">Most tracks</option>
             <option value="music">Longest music</option>
             <option value="size">Biggest first</option>
@@ -80,7 +84,6 @@
             <option value="added">Newest first</option>
             <option value="checked">Damaged first</option>
           </select>
-          <button class="toggle" id="library-group" aria-pressed="true" title="A heading for each system, its games under it">By system</button>
           <span class="seg" role="group" aria-label="Show as">
             <button class="icon" id="library-as-list" title="List" aria-label="Show as a list" aria-pressed="true"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></svg></button>
             <button class="icon" id="library-as-grid" title="Grid" aria-label="Show as a grid of box art" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="7" height="7" rx="1.5" fill="currentColor"/><rect x="13" y="4" width="7" height="7" rx="1.5" fill="currentColor"/><rect x="4" y="13" width="7" height="7" rx="1.5" fill="currentColor"/><rect x="13" y="13" width="7" height="7" rx="1.5" fill="currentColor"/></svg></button>
@@ -95,6 +98,7 @@
         <span class="sel-text"><span id="library-selcount"></span><span id="library-selhint" class="muted small"></span></span>
         <span class="sel-actions">
           <button class="primary small" id="sel-send">Send to Device…</button>
+          <button class="small" id="sel-playlist">Add to playlist…</button>
           <button class="small" id="sel-check">Check</button>
           <button class="small" id="sel-trash">Move to Trash…</button>
           <button class="small" id="sel-clear" title="Esc">Clear</button>
@@ -385,9 +389,9 @@
         <img class="logo big" src="logo.svg" alt="">
         <div>
           <h2>About Beehive</h2>
-          <p>Beehive compresses MSU-1, MSU-MD, Sega CD, PC Engine CD and Saturn games into .hive files, and makes .chd files of PlayStation, Saturn, Dreamcast, PSP and other disc games.</p>
+          <div class="about-what"><p data-rich>((.hive)) Compresses MSU-1, MSU-MD, Sega CD, PC Engine CD and Saturn games into .hive files.</p><p data-rich>((.chd)) Makes .chd files of PlayStation, Saturn, Dreamcast, PSP and other disc games.</p></div>
           <p>Listen to their music in the Beehive Music Player.</p>
-          <p><b>Playing .hive games:</b> Use the Beehive emulator cores.<br><button class="link core-link" data-url="https://github.com/moroboshi69/snes9x-beehive">Snes9x Beehive</button>, <button class="link core-link" data-url="https://github.com/moroboshi69/genesis-plus-gx-beehive">Genesis Plus GX Beehive</button> and <button class="link core-link" data-url="https://github.com/moroboshi69/beetle-pce-fast-beehive">Beetle PCE Fast Beehive</button></p>
+          <p><b>Playing .hive games:</b> Use the Beehive emulator cores.<br><button class="link core-link" data-url="https://github.com/moroboshi69/snes9x-beehive">Snes9x Beehive</button>, <button class="link core-link" data-url="https://github.com/moroboshi69/genesis-plus-gx-beehive">Genesis Plus GX Beehive</button>, <button class="link core-link" data-url="https://github.com/moroboshi69/beetle-pce-fast-beehive">Beetle PCE Fast Beehive</button> and <button class="link core-link" data-url="https://github.com/moroboshi69/yabasanshiro-beehive">Yabasanshiro Beehive</button></p>
           <p class="muted">Made by <b>Sean B. Moore</b> · Free software under the MIT licence · Version <span class="app-version"></span> · <button class="link" id="open-github">github.com/moroboshi69/beehive</button></p>
         </div>
       </section>

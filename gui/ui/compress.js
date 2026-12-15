@@ -522,7 +522,34 @@ function historyRow(h) {
   actions.append(iconButton(`Remove from the list (the ${h.format === "chd" ? ".chd" : ".hive"} stays)`, "×", () => removeHistory(h)));
   li.append(actions);
   li.title = h.output;
+  li.addEventListener("contextmenu", (e) => {
+    e.preventDefault();
+    showMenu(li, [
+      { label: "Play in Beehive", disabled: h.format === "chd", action: () => openHiveInPlayer(h.output) },
+      { label: "Show in Library", action: () => showInLibrary(h.playlist || h.output) },
+      { label: "Show in Finder", action: () => reveal(h.output) },
+      "-",
+      { label: "Remove from the list", action: () => removeHistory(h) },
+    ]);
+  });
   return li;
+}
+
+// A waiting game's menu, from its ⋯ or a right-click.
+let tickAnchor = null;
+function itemMenu(item) {
+  const waiting = item.status === "waiting" && item.id !== null;
+  const entries = [
+    { label: item.open ? "Hide details" : "Show what's in this game", action: () => { item.open = !item.open; renderCompress(); } },
+    { label: item.selected ? "Leave out of the next run" : "Compress in the next run", disabled: !waiting, action: () => { item.selected = !item.selected; renderCompress(); } },
+  ];
+  if (item.status === "failed") entries.push({ label: item.id === null ? "Look again" : "Try again", action: () => {
+    if (item.id === null) { recheck(item, true); return; }
+    item.status = "waiting"; item.message = null; item.selected = true; renderCompress();
+  } });
+  entries.push({ label: "Show in Finder", action: () => reveal(item.info.path) }, "-",
+    { label: "Remove from the queue", disabled: item.status === "packing" || state.running, action: () => removeItem(item) });
+  return entries;
 }
 
 function itemRow(item) {
@@ -535,7 +562,15 @@ function itemRow(item) {
   tick.disabled = item.status !== "waiting" || item.id === null;
   tick.title = "Compress this game in the next run";
   tick.setAttribute("aria-label", `Compress ${g.name}`);
-  tick.addEventListener("change", () => { item.selected = tick.checked; renderCompress(); });
+  tick.addEventListener("click", (e) => {
+    // Shift-click ticks (or unticks) every waiting game from the last one clicked.
+    const waiting = state.queue.filter((x) => x.status === "waiting" && x.id !== null);
+    const a = waiting.indexOf(tickAnchor), b = waiting.indexOf(item);
+    if (e.shiftKey && a >= 0 && b >= 0) for (const x of waiting.slice(Math.min(a, b), Math.max(a, b) + 1)) x.selected = tick.checked;
+    item.selected = tick.checked;
+    tickAnchor = item;
+    renderCompress();
+  });
   const tc = el("label", "tick-cell");
   tc.append(tick);
   li.append(tc);
@@ -570,8 +605,11 @@ function itemRow(item) {
   li.append(statusCell(item));
 
   const actions = el("div", "actions");
-  if (item.status !== "packing" && !state.running) actions.append(iconButton("Remove from the queue", "×", () => removeItem(item)));
+  const more = iconButton("More", MORE_ICON, () => showMenu(more, itemMenu(item)));
+  more.tabIndex = -1;
+  actions.append(more);
   li.append(actions);
+  li.addEventListener("contextmenu", (e) => { e.preventDefault(); showMenu(li, itemMenu(item)); });
 
   if (item.status === "failed") {
     const err = el("div", "game-error", item.message);
@@ -1451,6 +1489,17 @@ document.addEventListener("keydown", (e) => {
   if (t && (t.tagName === "TEXTAREA" || (t.tagName === "INPUT" && !["checkbox", "range", "radio"].includes(t.type)))) return;
   e.preventDefault();
   undo();
+});
+// ⌘A ticks every waiting game, as it chooses every game in the Library and every track
+// in the Music Player.
+document.addEventListener("keydown", (e) => {
+  if (!(e.metaKey || e.ctrlKey) || e.shiftKey || e.key.toLowerCase() !== "a" || currentView !== "compress" || state.running) return;
+  const t = e.target;
+  if (t && (t.tagName === "TEXTAREA" || (t.tagName === "INPUT" && !["checkbox", "range", "radio"].includes(t.type)) || t.isContentEditable)) return;
+  if (!$("modal-veil").classList.contains("hidden")) return;
+  e.preventDefault();
+  for (const i of waiting()) if (i.id !== null) i.selected = true;
+  renderCompress();
 });
 $("select-all").addEventListener("change", (e) => {
   for (const i of waiting()) if (i.id !== null) i.selected = e.target.checked;

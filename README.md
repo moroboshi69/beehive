@@ -45,7 +45,7 @@ too.
 
 ## Status
 
-The packager and the desktop app work, and the three emulator forks play `.hive` packs (zstd data, FLAC and Vorbis tracks). Builds for macOS, Windows, ARM64 Linux handhelds and Android come from each fork's CI.
+The packager and the desktop app work, and the four emulator forks play `.hive` packs (zstd data, FLAC and Vorbis tracks). Builds for macOS, Windows, ARM64 Linux handhelds and Android come from each fork's CI.
 
 - [x] Container format spec, draft: [SPEC.md](SPEC.md)
 - [x] `beehive` packager, command-line tool (in [packager/](packager/))
@@ -57,12 +57,12 @@ The packager and the desktop app work, and the three emulator forks play `.hive`
 - [x] Sega CD packs (`.chd`): packager, spec ([SPEC.md §10](SPEC.md)), the desktop app, and the same Genesis Plus GX fork
 - [x] PC Engine CD packs (`.chd`): packager, spec ([SPEC.md §11](SPEC.md)), the desktop app, and a Beetle PCE Fast fork that plays them, at [moroboshi69/beetle-pce-fast-beehive](https://github.com/moroboshi69/beetle-pce-fast-beehive) (branch `beehive`)
 - [x] Built-in CHD writer: any disc game (also PlayStation, Saturn and Dreamcast `.gdi`) can become a `.chd`, the same as chdman makes, with no chdman needed
-- [x] Saturn packs (`.cue`, `.iso` or `.chd`): packager, spec ([SPEC.md §13](SPEC.md)) and the desktop app; the Yabasanshiro fork that plays them is in progress
+- [x] Saturn packs (`.cue`, `.iso` or `.chd`): packager, spec ([SPEC.md §13](SPEC.md)), the desktop app, and a Yabasanshiro fork that plays them, at [moroboshi69/yabasanshiro-beehive](https://github.com/moroboshi69/yabasanshiro-beehive) (branch `beehive`)
 - [x] PSP discs (`.iso`) become a DVD `.chd`, the same as `chdman createdvd` makes, which PPSSPP plays
 - [x] Pictures in packs: box art, title screen and screenshot from libretro-thumbnails, stored inside the `.hive` ([SPEC.md §12](SPEC.md))
 - [x] Desktop app: opens and plays `.chd` files as well as `.hive`, and an Info panel for every game
 - [x] `beehive verify` and `beehive info` work on `.chd` files too
-- [ ] ZyperOS: the three cores and the `beehive` tool, offered in [tarikbc/ZyperOS#860](https://github.com/tarikbc/ZyperOS/pull/860)
+- [ ] ZyperOS: the SNES, Mega Drive / Sega CD and PC Engine CD cores and the `beehive` tool, offered in [tarikbc/ZyperOS#860](https://github.com/tarikbc/ZyperOS/pull/860)
 
 ## Building and using the packager
 
@@ -207,47 +207,75 @@ Other audio files in a `.cue` (MP3, FLAC, Ogg) aren't supported yet; Beehive say
 the result is the same as `chdman createcd` (or `creategd`) makes: the same data SHA-1 and
 track list, checked on Saturn and synthetic discs. The new file is read back and checked
 before it is kept. In the app, choose `.chd` instead of `.hive` for a game in the Compress
-queue; PlayStation, Saturn and Dreamcast games can only become a `.chd`.
+queue; PlayStation, Dreamcast and PSP games can only become a `.chd`.
 
 ## The desktop app
 
-The Beehive app is a player for `.hive` files and a tool for making them. It has four screens:
+The Beehive app makes `.hive` and `.chd` files, keeps them in a library, plays their music
+and copies them to a handheld's card. It has four pages, and the same habits on all of
+them: a click chooses something, ⌘-click adds or removes one, Shift-click takes a run, ⌘A
+takes everything shown and Esc lets go; a right-click opens the same menu as the row's ⋯
+button, where you clicked; and what can be undone (removing tracks, deleting a playlist,
+clearing the Compress list, a library folder) is done at once, with Undo in the message
+that follows. Settings › Keyboard shortcuts lists every key, and a tour shows the three
+things Beehive does the first time it opens.
 
-- **Player** (the first screen). Open… a `.hive` or a `.chd` (or drop one on the window, or
-  double-click a `.hive` in Finder or Explorer) to see the game's tracks and what's inside;
-  every file is checked in the background, like `beehive verify` (a `.chd` like
-  `chdman verify`). A `.chd`'s CD audio tracks play like a pack's. Hover over a button to
-  see what it does and its keyboard shortcut. Play, pause, previous and
-  next, ±10 seconds and a scrub bar sit in the playback bar on every screen. A track that
-  loops plays its loop twice and fades out (Settings can turn this off); repeat can be off,
-  the whole list, or one track. **Extract…** writes the game's files into a folder: the
-  ROM, the data uncompressed (a Sega CD's data track comes out as an `.iso`) and the music
-  as `.ogg`/`.flac`, or for an SNES game a playable MSU-1 folder with `.pcm` tracks.
-- **Playlists** hold tracks from any `.hive`. Tracks of a `.hive` opened from Finder or
-  Explorer join the Main Playlist (once each).
-- **Library** lists every `.hive` and `.chd` in the folders you add, by system. The play
-  button (or a click on the box art) opens the game in the Player and starts its music; ▸
-  shows its tracks, to play from any of them. A game's ⋯ button (or a right-click) has Add
-  to playlist…, Info…, Change box art…, Check this file (reads the whole file back and
-  checks every hash, as the Player does), Send to device… and Show in Finder.
-- **Info** (from the Player or a Library game's ⋯ button) shows the game's box art, title
+- **Music Player.** Open Hive… opens a `.hive` or a `.chd` (or drop one on the window, or
+  double-click a `.hive` in Finder) to see the game's tracks; its box art, system, size,
+  space saved, music and the result of a full check of the file (like `beehive verify`)
+  stay at the top while the tracks scroll, beside a Now playing pane that follows the music. A `.chd`'s CD audio tracks play like a pack's.
+  **Playlists** in the sidebar hold tracks from any game. In the sidebar a click highlights
+  a playlist or a recently opened game, a double-click (or Return) opens it and plays it from
+  its first track, and its menu (right-click or ⋯) has Show without playing; dragging a game
+  onto a playlist adds its tracks, and dragging a playlist moves it. A playlist's page and
+  menu export it (the tracks as music files and an `.m3u8`), clear, rename or delete it. Tracks of a `.hive` opened from
+  Finder join the Main Playlist. In a playlist, chosen tracks can be dragged to a new place
+  or removed with Delete. The search box finds games by name and tracks by name. **Extract…**
+  writes a game's files into a folder: the ROM, the data uncompressed (a Sega CD's data
+  track as an `.iso`) and the music as `.ogg`/`.flac`, or for an SNES game a playable MSU-1
+  folder. The playback bar on every page shows the playing game's box art (a click opens
+  the game), play/pause, previous/next, ±10 seconds, a scrub bar, shuffle, repeat (off,
+  all, one track), a sleep timer and the volume; the Mac's media keys work too. A track
+  that loops plays its loop twice and fades out (Settings changes this).
+- **Library** lists every `.hive` and `.chd` in the folders you add, with columns for
+  name, system, tracks, music, size, space saved, date added and whether the file checks
+  out; a click on a column's heading sorts by it, another turns the order round (or show
+  them as a grid of box art). The pane beside the list shows the chosen game (box art,
+  details, its tracks to play from) or a summary of the chosen games or the whole library.
+  The play button on a game's box art starts its music; the arrow shows its tracks. A
+  game's ⋯ menu has Play, Open in the Music Player, Info…, Add to playlist…, Change box
+  art…, Check this file, Extract…, Send to Device… and Show in Finder; the bar under several chosen games (or a right-click on one
+  of them) adds them to a playlist, sends, checks or moves them to the Trash, and the box
+  above the rows' arrows chooses every game shown. **Send to Device…** copies games to a handheld's card, in each
+  firmware's folder for its system, with or without box art, asks about games already on
+  the card and checks there's room, and then runs in the background with a progress bar
+  (if the card is pulled out, Send the rest finishes later). Games can also be dragged out
+  to Finder. The Library's ⋯ menu checks every file, finds duplicates, shows the library's
+  health, gets box art for every game, exports a list, and works with cards: Sync with a
+  card…, Check a card… and its BIOS files, and backing up and putting back a card's saves.
+- **Info** (from the Player's box art or a game's ⋯ menu) shows the game's box art, title
   screen and screenshot, the name it was matched as, and everything about the file: its
   system, ROM and data with their SHA-1, the disc's tracks, the music, every file inside
   and the last check. A `.hive`'s pictures can be fetched again, replaced with a file of
   your own, or removed; they are changed inside the `.hive` without repacking it.
 - **Compress** (New Hive…) is a queue of games. Click **+** and choose any file of a game
-  (its ROM, `.msu`, a `-N.pcm` track, a `.chd`, `.cue`, `.bin` or `.iso`) to add that game
-  with all its files, or choose a folder to add every game in it; dropping files and folders
-  works too. Each game has a tick box (untick it to leave it out of the next run), its own
-  quality, and details showing its files and how big each part should get. **Compress**
-  works through the ticked games one at a time; finished games move below the waiting ones,
-  and a summary lists each game's size before and after when the run ends. Clear finished
-  and Remove all tidy the list. Each new `.hive` then gets its box art, title screen and
-  screenshot from [libretro-thumbnails](https://github.com/libretro-thumbnails), stored
-  inside it, found by the game's name (Settings can turn this off). The emulator cores
-  ignore them.
-- **Settings**: the default folder for new `.hive` files and one for each system, the
-  player's looping, updates, and About.
+  (its ROM, `.msu`, a `-N.pcm` track, a `.chd`, `.cue`, `.bin`, `.iso` or `.gdi`) to add
+  that game with all its files, or choose a folder to add every game in it; dropping files
+  and folders works too. **Make** chooses `.hive` or `.chd` for disc games, and each game
+  can have its own format and audio quality; PlayStation, Dreamcast and PSP games can only
+  become a `.chd`. Each game has a tick box (untick it to leave it out of the next
+  run) and details showing its files and how big each part should get. **Compress** works
+  through the ticked games, a few at a time (Settings), while bees build a hive at the
+  bottom of the window; discs named (Disc 1), (Disc 2)… become one game with an `.m3u`.
+  Finished games move below the waiting ones, and a summary lists each game's size before
+  and after. Each new `.hive` gets its box art, title screen and screenshot from
+  [libretro-thumbnails](https://github.com/libretro-thumbnails), stored inside it (the
+  emulator cores ignore them). Settings can also watch a folder and compress the games put
+  in it.
+- **Settings**: General (appearance, the page to open on, keyboard shortcuts, the tour),
+  Library (its folders, watching them for changes), Folders (where new files go, for every
+  system, and what to do when a game is already on a card), Compressing, Music Player,
+  Updates, and About.
 
 The app checks GitHub for a newer release when it starts (Settings can turn this off) and
 offers to install it. Releases are built by `.github/workflows/release.yml` when a version
@@ -257,11 +285,12 @@ Build it (needs Rust and the Tauri CLI: `cargo install tauri-cli --version "^2"`
 
 ```sh
 cargo run -p beehive-gui      # run it from source
-gui/make_dmg.sh               # target/release/bundle/macos/Beehive.app and a .dmg
+gui/make_dmg.sh               # target/release/bundle/macos/Beehive.app and bundle/dmg/Beehive_<version>_<arch>.dmg
 ```
 
-The app isn't signed with an Apple Developer ID, so on another Mac the first launch needs
-right-click → Open.
+The app isn't signed with an Apple Developer ID, so on another Mac the first launch says
+the developer can't be verified: open it from System Settings › Privacy & Security › Open
+Anyway.
 
 ## Scope
 
@@ -283,3 +312,4 @@ keeps its original licence, which also covers the Beehive changes in it:
 | [snes9x-beehive](https://github.com/moroboshi69/snes9x-beehive) | Snes9x | Snes9x licence: free for non-commercial use |
 | [genesis-plus-gx-beehive](https://github.com/moroboshi69/genesis-plus-gx-beehive) | Genesis Plus GX | Genesis Plus GX licence: free for non-commercial use |
 | [beetle-pce-fast-beehive](https://github.com/moroboshi69/beetle-pce-fast-beehive) | Beetle PCE Fast (Mednafen) | GNU GPL version 2 |
+| [yabasanshiro-beehive](https://github.com/moroboshi69/yabasanshiro-beehive) | Yabasanshiro (libretro/yabause) | GNU GPL version 2 or later |

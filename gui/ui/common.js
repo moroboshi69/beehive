@@ -37,10 +37,9 @@ const settings = {
   parallel: saved("parallel", 2), // games compressed at once
   trashOriginals: saved("trashOriginals", false),
   // The list's order: a column ("name", "size"…) and which way (1 up, -1 down; 0: that
-  // column's usual way). "By system" (the old first choice) is now a heading per system.
-  librarySort: saved("librarySort", "system") === "system" ? "name" : saved("librarySort", "name"),
+  // column's usual way). "system" sorts by system, then by name.
+  librarySort: saved("librarySort", "name"),
   librarySortDir: saved("librarySortDir", 0),
-  libraryGroup: saved("libraryGroup", saved("librarySort", "system") === "system"),
   libraryView: saved("libraryView", "list"),
   boxArt: saved("boxArt", true),
   deviceRoot: saved("deviceRoot", null),
@@ -113,6 +112,11 @@ function sub(parts) { return el("div", "game-sub", parts.filter(Boolean).join(" 
 const LIBRARY_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h4v16H4zM10 4h4v16h-4zM16.5 5l3.5-.9 3 15.5-3.5.9z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" transform="translate(-1 0)"/></svg>';
 const FOLDER_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>';
 const PLAY_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5l12 7-12 7z" fill="currentColor"/></svg>';
+const ADD_LIST_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h11M4 11h11M4 16h7M18 13v7M14.5 16.5h7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>';
+const EXTRACT_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7.5 10.5L12 15l4.5-4.5M5 19h14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+const INFO_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 11v5.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><circle cx="12" cy="7.8" r="1.1" fill="currentColor"/></svg>';
+const CLEAR_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+const RENAME_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19l1-4 9.5-9.5 3 3L9 18z M13.5 7.5l3 3" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>';
 const MORE_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1.8" fill="currentColor"/><circle cx="12" cy="12" r="1.8" fill="currentColor"/><circle cx="19" cy="12" r="1.8" fill="currentColor"/></svg>';
 const CHEVRON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 
@@ -398,8 +402,8 @@ function showView(view) {
   const back = scrollMemory[view];
   if (back) scrollers(view).forEach((e, i) => { if (back[i]) e.scrollTop = back[i]; });
   // The Library's bar of chosen games only lifts the toasts while it shows.
-  const bar = $("library-selbar");
-  document.body.classList.toggle("has-selbar", view === "library" && !!bar && !bar.classList.contains("hidden"));
+  const bar = $(`view-${view}`).querySelector(".sel-bar");
+  document.body.classList.toggle("has-selbar", !!bar && !bar.classList.contains("hidden"));
   // The Library's send bar, and the Library tab's progress ring while it's elsewhere.
   if (typeof renderSendBar === "function") renderSendBar();
 }
