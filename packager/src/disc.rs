@@ -134,9 +134,106 @@ impl DiscToc {
     }
 }
 
-pub fn open_chd(path: &Path) -> Result<Chd<BufReader<File>>> {
+/// A CHD file as Beehive reads it.
+pub type ChdFile = Chd<ReadAhead>;
+
+pub fn open_chd(path: &Path) -> Result<ChdFile> {
     let file = File::open(path).with_context(|| format!("can't open {}", path.display()))?;
-    Chd::open(BufReader::new(file), None).map_err(|e| anyhow!("{} isn't a readable CHD file: {e}", path.display()))
+    Chd::open(ReadAhead::new(file), None).map_err(|e| anyhow!("{} isn't a readable CHD file: {e}", path.display()))
+}
+
+/// How much of a CHD file is read at once: as much as a CD image's files are (`DiscReader`).
+/// Measured on Sega CD games over a network share: 256 KB, 1 MB and 4 MB came within the
+/// noise of each other, all about twice as fast as reading a hunk at a time.
+const READ_AHEAD: usize = 1 << 20;
+
+/// A file read a block at a time, for a CHD. The chd crate seeks to each hunk before reading
+/// it, and a BufReader drops what it holds at every seek, so each hunk was its own read of the
+/// file: over a network share, each one waits on the network (a Sega CD game compressed from a
+/// share took twice as long as copying it over and compressing the copy). This keeps its block
+/// across seeks, so hunks stored one after another come from one read. A read returns all that
+/// was asked for, short only at the file's end: the chd crate reads a hunk with one call.
+pub struct ReadAhead {
+    file: File,
+    /// Where the file itself is: where the next read of it starts
+    at: u64,
+    block: Vec<u8>,
+    /// Where in the file `block` starts
+    start: u64,
+    /// Where the next read starts
+    pos: u64,
+}
+
+impl ReadAhead {
+    pub fn new(file: File) -> ReadAhead {
+        ReadAhead { file, at: 0, block: Vec::new(), start: 0, pos: 0 }
+    }
+
+    /// Up to `out.len()` bytes of the file from `from`, read straight from it
+    fn read_file(&mut self, from: u64, out: &mut [u8]) -> std::io::Result<usize> {
+        if self.at != from {
+            self.file.seek(SeekFrom::Start(from))?;
+            self.at = from;
+        }
+        let mut got = 0;
+        while got < out.len() {
+            match self.file.read(&mut out[got..]) {
+                Ok(0) => break,
+                Ok(n) => got += n,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(e),
+            }
+        }
+        self.at += got as u64;
+        Ok(got)
+    }
+}
+
+impl Read for ReadAhead {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        let mut got = 0;
+        while got < out.len() {
+            let end = self.start + self.block.len() as u64;
+            if self.pos >= self.start && self.pos < end {
+                let from = (self.pos - self.start) as usize;
+                let n = (self.block.len() - from).min(out.len() - got);
+                out[got..got + n].copy_from_slice(&self.block[from..from + n]);
+                got += n;
+                self.pos += n as u64;
+                continue;
+            }
+            let want = out.len() - got;
+            if want >= READ_AHEAD {
+                // More than a block: straight into `out`
+                let n = self.read_file(self.pos, &mut out[got..])?;
+                got += n;
+                self.pos += n as u64;
+                break;
+            }
+            let mut block = std::mem::take(&mut self.block);
+            block.resize(READ_AHEAD, 0);
+            let n = self.read_file(self.pos, &mut block)?;
+            block.truncate(n);
+            self.block = block;
+            self.start = self.pos;
+            if n == 0 {
+                break;
+            }
+        }
+        Ok(got)
+    }
+}
+
+impl Seek for ReadAhead {
+    fn seek(&mut self, to: SeekFrom) -> std::io::Result<u64> {
+        let pos = match to {
+            SeekFrom::Start(p) => Some(p),
+            SeekFrom::Current(d) => self.pos.checked_add_signed(d),
+            SeekFrom::End(d) => self.file.metadata()?.len().checked_add_signed(d),
+        };
+        self.pos = pos.ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "seek before the file's start"))?;
+        Ok(self.pos)
+    }
 }
 
 /// Reads the table of contents of a CD image: a `.chd`, a `.cue`, an `.iso` or a `.gdi`.
@@ -155,7 +252,7 @@ pub fn read_image(path: &Path) -> Result<DiscToc> {
 }
 
 /// Reads the table of contents of a CD image CHD.
-pub fn read_toc(chd: &mut Chd<BufReader<File>>) -> Result<DiscToc> {
+pub fn read_toc(chd: &mut ChdFile) -> Result<DiscToc> {
     let hunk = chd.header().hunk_size() as u64;
     if hunk == 0 || hunk % CHD_FRAME != 0 {
         bail!("this CHD isn't a CD image (hunk size {hunk})");
@@ -260,7 +357,7 @@ pub struct DiscReader {
 }
 
 enum Inner {
-    Chd { chd: Box<Chd<BufReader<File>>>, hunk: Vec<u8>, hunk_num: Option<u32>, compressed: Vec<u8> },
+    Chd { chd: Box<ChdFile>, hunk: Vec<u8>, hunk_num: Option<u32>, compressed: Vec<u8> },
     Files { paths: Vec<PathBuf>, open: Vec<Option<(BufReader<File>, u64)>> },
 }
 
@@ -378,12 +475,18 @@ pub fn read_data_track(reader: &mut DiscReader, track: &CdTrack, out: impl FnMut
 /// An audio track's samples, interleaved signed 16-bit (L, R, ...), from `from` (which
 /// may be in its stored pregap) to its end.
 pub fn read_audio_from(reader: &mut DiscReader, track: &CdTrack, from: u64) -> Result<Vec<i16>> {
+    read_audio_counted(reader, track, from, &|| {})
+}
+
+/// As [`read_audio_from`], calling `read` after each sector.
+pub fn read_audio_counted(reader: &mut DiscReader, track: &CdTrack, from: u64, read: &dyn Fn()) -> Result<Vec<i16>> {
     if track.kind != TrackKind::Audio {
         bail!("track {} isn't audio", track.number);
     }
     let mut samples = Vec::with_capacity((track.end.saturating_sub(from) * FRAMES_PER_SECTOR * 2) as usize);
     read_raw_sectors(reader, track, from, |_, sector| {
         samples.extend(sector.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])));
+        read();
         Ok(())
     })?;
     Ok(samples)
@@ -781,4 +884,34 @@ fn read_gdi(path: &Path) -> Result<DiscToc> {
     }
     let end = tracks.last().map(|t| t.end).unwrap_or(0);
     Ok(DiscToc { tracks, end, format: ImageFormat::Gdi, path: path.to_path_buf(), files })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every read gives what the file holds there, whole, wherever the reads and seeks fall
+    /// against the read-ahead's blocks; short only at the file's end
+    #[test]
+    fn read_ahead_reads_what_the_file_holds() {
+        let path = std::env::temp_dir().join(format!("beehive-read-ahead-{}", std::process::id()));
+        let len = READ_AHEAD * 3 + 1234;
+        let data: Vec<u8> = (0..len).map(|i| (i * 7 + i / 251) as u8).collect();
+        std::fs::write(&path, &data).unwrap();
+        let mut r = ReadAhead::new(File::open(&path).unwrap());
+        // (where, how much): within a block, across a block's end, back, more than a block,
+        // past the file's end
+        let reads = [(0, 100), (READ_AHEAD - 10, 50), (5, 20_000), (READ_AHEAD / 2, READ_AHEAD * 2), (len - 30, 100), (len, 10)];
+        for (at, n) in reads {
+            r.seek(SeekFrom::Start(at as u64)).unwrap();
+            let mut out = vec![0; n];
+            let got = r.read(&mut out).unwrap();
+            let want = n.min(len.saturating_sub(at));
+            assert_eq!(got, want, "a read of {n} at {at}");
+            assert_eq!(&out[..got], &data[at..at + got], "the bytes of a read of {n} at {at}");
+        }
+        assert_eq!(r.seek(SeekFrom::End(-4)).unwrap(), len as u64 - 4);
+        assert_eq!(r.seek(SeekFrom::Current(2)).unwrap(), len as u64 - 2);
+        std::fs::remove_file(&path).unwrap();
+    }
 }

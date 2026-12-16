@@ -24,6 +24,15 @@
   <div class="bar-end"></div>
 </header>
 
+<!-- The last session didn't finish sending to its card (compress.js, sessions) -->
+<div id="resume-banner" class="banner hidden" role="status">
+  <span id="resume-text"></span>
+  <div class="row gap">
+    <button class="small ghost" id="resume-fresh">Start fresh</button>
+    <button class="small primary" id="resume-go">Carry on</button>
+  </div>
+</div>
+
 <div id="update-banner" class="banner hidden" role="status">
   <span id="update-text"></span>
   <div class="row gap">
@@ -225,6 +234,11 @@
       <div class="footer-info">
         <div id="footer-text"></div>
         <div id="overall" class="meter hidden"><div class="meter-fill" id="overall-fill"></div></div>
+        <!-- Then send to: the copy to the card, while games compress -->
+        <div id="footer-send" class="footer-send hidden">
+          <div id="footer-send-text"></div>
+          <div class="meter"><div class="meter-fill" id="footer-send-fill"></div></div>
+        </div>
       </div>
       <div class="dest-foot">
         <span class="dest-label">Save to</span>
@@ -234,6 +248,10 @@
         </button>
         <button id="dest-defaults" class="icon hidden" title="Use defaults: each system's folder from Settings" aria-label="Use defaults">×</button>
         <span class="hidden" id="dest-note"></span>
+        <span class="dest-label">Then send to</span>
+        <select id="then-send" class="select small" title="Each game is copied to this card as soon as it's made, while the next one compresses">
+          <option value="">Don't send</option>
+        </select>
       </div>
       <div class="row gap" id="footer-actions">
         <button id="last-summary" class="ghost hidden">Last run</button>
@@ -266,6 +284,10 @@
             <option value="dark">Dark</option>
           </select>
         </div>
+        <label class="setting check-setting">
+          <div class="set-name"><b title="Little sounds as you go.">Sounds</b><button class="info-i" data-short="Little sounds as you go." data-long="A tick when you tick a box, a pickup when compressing or a send starts, a pop for each game compressed or copied, a bonk for a question or a game that failed, and a step down for Stop."></button></div>
+          <input type="checkbox" id="set-sfx">
+        </label>
         <div class="setting">
           <div class="set-name"><b title="The page Beehive shows when it starts.">Open on</b><button class="info-i" data-short="The page Beehive shows when it starts."></button></div>
           <select id="set-open-on" class="select" aria-label="Open on">
@@ -465,6 +487,7 @@
 <div id="toast" class="toast hidden" role="status"></div>
 <div id="drag-veil" class="veil hidden"><p id="drag-text">Drop to open</p></div>
 
+<script src="sfx.js"></script>
 <script src="common.js"></script>
 <script src="bee-scene.js"></script>
 <script src="compress.js"></script>

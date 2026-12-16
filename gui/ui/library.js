@@ -707,13 +707,14 @@ async function playGame(path) {
     const discs = await playlistDiscs(path);
     await openHiveInPlayer(path);
     const items = discs.flatMap((d) => { const info = lib.hives.get(d); return info ? info.tracks.map((t) => trackItem(info, t)) : []; });
-    if (items.length) play(items, 0, { kind: "hive", path: discs[0] });
+    if (items.length) play(items, firstTrack(items), { kind: "hive", path: discs[0] });
     return;
   }
   await openHiveInPlayer(path);
   const info = lib.hives.get(path);
   if (!info || !info.tracks.length) return;
-  play(info.tracks.map((t) => trackItem(info, t)), 0, { kind: "hive", path });
+  const items = info.tracks.map((t) => trackItem(info, t));
+  play(items, firstTrack(items), { kind: "hive", path });
 }
 
 async function addGameToPlaylist(anchor, g) { return addGamesToPlaylist(anchor, [g]); }
@@ -1397,6 +1398,7 @@ function sendDialog(games) {
         const need = items.filter((it, i) => !(there && there[i] && !it.overwrite)).reduce((s, it) => s + (byPath.get(it.path)?.bytes || 0), 0);
         try {
           const c = await invoke("run_checks", { needs: [{ path: root, bytes: need }] });
+          if (c.short.length) sfx("warn");
           if (c.short.length && !await T.dialog.ask(`These games need about ${bytes(c.short[0].need)}, and only ${bytes(c.short[0].free)} is free on the card. Copying would stop when it fills up.`, { title: "Not enough room", kind: "warning", okLabel: "Send anyway", cancelLabel: "Cancel" })) {
             status.textContent = "Not sent: not enough room on the card";
             return;
@@ -1451,27 +1453,62 @@ function renderSendBar() {
     tab.classList.add("hidden");
     tab.parentElement.title = "Files (⌘2)";
   }
+  renderFooterSend();
   document.body.classList.toggle("has-sendbar", !$("send-bar").classList.contains("hidden") && currentView === "library");
 }
+// The Compress page's copy bar: while games are sent to a card (Then send to, or any send),
+// how far the copy has got and its time left, under the compressing bar.
+function renderFooterSend() {
+  const j = sendJob, box = $("footer-send");
+  box.classList.toggle("hidden", !j.running);
+  if (!j.running) return;
+  const pct = j.need ? Math.min(100, (j.bytes / j.need) * 100) : 0;
+  $("footer-send-fill").style.width = `${pct.toFixed(1)}%`;
+  const secs = (Date.now() - j.copyStart) / 1000;
+  const rate = secs > 3 && j.bytes ? j.bytes / secs : 0;
+  const left = rate ? (j.need - j.bytes) / rate : 0;
+  const card = (Object.values(settings.cards || {}).find((k) => k.root === j.job.root) || {}).name || baseName(j.job.root || "");
+  $("footer-send-text").textContent = j.index < 0 ? `Sending to ${card}…`
+    : `Sending to ${card}: ${Math.min(j.total, j.index + 1)} of ${j.total}${j.name ? ` · ${j.name}` : ""}${left > 5 ? ` · about ${timeWords(left)} left` : ""}`;
+}
+
 function timeWords(s) { return s < 90 ? `${Math.round(s / 10) * 10 || 10} seconds` : s < 5400 ? plural(Math.round(s / 60), "minute") : `${(s / 3600).toFixed(1)} hours`; }
 
 function sendActions(...buttons) { $("send-actions").replaceChildren(...buttons); }
 function barButton(text, run, cls) { const b = el("button", cls || null, text); b.addEventListener("click", run); return b; }
 function closeSendBar() { sendBarShown(false); if (sendScene) sendScene.stop(); }
 
+// Games to send after those being sent: Compress's "Then send to" adds each game as it is
+// made, while the copy of the one before goes on. Each: { items, sizes, root, folders }.
+const sendLater = [];
+
+// Sends `job`'s games, or, if a send is going on, adds them to it: they go once it has
+// copied the games it has, under the same bar.
+function sendMore(job) {
+  if (!sendJob.running) return startSend(job);
+  sendLater.push({ items: job.items, sizes: job.sizes, root: job.root, folders: job.folders });
+  sendJob.total += job.items.length;
+  sendJob.need += job.need;
+  renderSendBar();
+  // More games to carry: the bees' count grows, without starting over
+  sendScene.total = sendJob.total;
+}
+
 async function startSend(job) {
   if (sendJob.running) return;
   if (!sendScene) sendScene = new SendScene($("send-scene"));
+  // Started by hand: the pickup (Then send to's sends start on their own, quietly)
+  if (!job.auto) sfx("next");
   Object.assign(sendJob, { running: true, stage: job.withArt ? "art" : "copy", total: job.items.length, index: -1, name: "", bytes: 0, gameStart: 0,
-    need: job.need, sizes: job.sizes, copyStart: Date.now(), job });
+    need: job.need, sizes: [...job.sizes], copyStart: Date.now(), job, base: 0, offset: 0 });
   setBusy("send", true);
   $("send-text").className = "";
   $("send-meter").classList.remove("hidden");
-  sendActions(barButton("Stop", () => invoke("cancel_send")));
+  sendActions(barButton("Stop", () => { sfx("pause"); invoke("cancel_send"); }));
   sendBarShown(true);
   sendScene.start(job.items.length);
   renderSendBar();
-  const items = job.items.map((it) => ({ ...it }));
+  let items = job.items.map((it) => ({ ...it }));
   if (job.withArt) {
     for (const it of items) {
       sendJob.name = it.title;
@@ -1483,29 +1520,72 @@ async function startSend(job) {
   sendJob.copyStart = Date.now();
   const un1 = await T.event.listen("send-progress", ({ payload }) => {
     if (payload.name) {
-      sendJob.index = payload.done;
+      // The game before this one is on the card
+      if (payload.done > 0) sfx("gameDone");
+      sendJob.index = sendJob.offset + payload.done;
       sendJob.name = payload.name;
       sendJob.gameStart = sendJob.bytes;
-      sendScene.game(payload.done);
+      sendScene.game(sendJob.index);
     }
     renderSendBar();
   });
   const un2 = await T.event.listen("send-bytes", ({ payload }) => {
-    sendJob.bytes = payload;
+    // Each send_to_device counts from 0: the games of the sends before it come first
+    sendJob.bytes = sendJob.base + payload;
     const size = sendJob.sizes[sendJob.index] || 0;
-    if (size) sendScene.fraction((payload - sendJob.gameStart) / size);
+    if (size) sendScene.fraction((sendJob.bytes - sendJob.gameStart) / size);
     renderSendBar();
   });
-  let r = null, err = null;
-  try { r = await invoke("send_to_device", { items, root: job.root, folders: job.folders }); } catch (e) { err = String(e); }
-  finally { un1(); un2(); }
+  // What all the sends did, together; and the games not sent if the card went away
+  const r = { copied: 0, alreadyThere: 0, bytes: 0, failed: [], stopped: false, cardRemoved: null, places: [] };
+  let err = null, root = job.root, folders = job.folders;
+  let rest = [], restSizes = [];
+  try {
+    for (;;) {
+      let one = null;
+      try { one = await invoke("send_to_device", { items, root, folders }); } catch (e) { err = String(e); }
+      if (err || !one) break;
+      r.copied += one.copied;
+      r.alreadyThere += one.alreadyThere;
+      r.bytes += one.bytes;
+      r.failed.push(...one.failed);
+      for (const p of one.places || []) if (!r.places.includes(p)) r.places.push(p);
+      sendJob.base += one.bytes;
+      sendJob.bytes = sendJob.base;
+      sendJob.offset += items.length;
+      // The last game of these is on the card
+      if (!one.cardRemoved && !one.stopped && one.copied) sfx("gameDone");
+      // Those on the card now, for Then send to's session: all but those that failed, unless
+      // the send stopped short
+      if (!one.cardRemoved && !one.stopped) {
+        const failed = new Set(one.failed.map((x) => x.path));
+        sessionSent(items.filter((it) => !failed.has(it.title)).map((it) => it.path));
+      }
+      if (one.cardRemoved) {
+        rest = one.cardRemoved.map((i) => items[i]);
+        restSizes = one.cardRemoved.map((i) => sendJob.sizes[sendJob.offset - items.length + i]);
+        for (const b of sendLater.splice(0)) { rest.push(...b.items); restSizes.push(...b.sizes); }
+        r.cardRemoved = true;
+        break;
+      }
+      if (one.stopped) { r.stopped = true; break; }
+      const next = sendLater.shift();
+      if (!next) break;
+      items = next.items.map((it) => ({ ...it }));
+      sendJob.sizes.push(...next.sizes);
+      ({ root, folders } = next);
+    }
+  } finally { un1(); un2(); }
+  // Stopped or failed: games added meanwhile aren't sent either
+  sendLater.splice(0);
   sendJob.running = false;
   setBusy("send", false);
   renderSendBar();
   $("send-fill").style.width = "100%";
   const text = $("send-text");
-  if (err || !r) {
+  if (err) {
     sendScene.stop("failed");
+    sfx("warn");
     text.textContent = err || "The send failed";
     text.className = "bad";
     sendActions(barButton("Close", closeSendBar));
@@ -1518,24 +1598,24 @@ async function startSend(job) {
   if (r.cardRemoved) {
     // The card went away: wait for it, then offer to send the rest.
     sendScene.stop("removed");
-    const rest = r.cardRemoved.map((i) => job.items[i]);
+    sfx("warn");
     text.className = "bad";
     text.textContent = `${parts.length ? `${parts.join(" · ")} · ` : ""}The card was removed, so ${plural(rest.length, "game")} weren't copied. Put it back to carry on.`;
     sendActions(barButton("Close", closeSendBar));
     const wait = setInterval(async () => {
       if ($("send-bar").classList.contains("hidden") || sendJob.running) { clearInterval(wait); return; }
-      if (await invoke("dir_exists", { path: job.root }).catch(() => false)) {
+      if (await invoke("dir_exists", { path: root }).catch(() => false)) {
         clearInterval(wait);
         text.className = "";
         text.textContent = `The card is back: ${plural(rest.length, "game")} still to send.`;
-        const sizes = r.cardRemoved.map((i) => job.sizes[i]);
-        sendActions(barButton("Close", closeSendBar), barButton("Send the rest", () => startSend({ ...job, items: rest, sizes, need: sizes.reduce((a, b) => a + b, 0) }), "primary"));
+        sendActions(barButton("Close", closeSendBar), barButton("Send the rest", () => startSend({ ...job, root, folders, withArt: false, items: rest, sizes: restSizes, need: restSizes.reduce((a, b) => a + b, 0) }), "primary"));
       }
     }, 1500);
     return;
   }
   if (r.failed.length) {
     sendScene.stop("failed");
+    sfx("warn");
     text.className = "bad";
     text.textContent = `${parts.length ? `${parts.join(" · ")} · ` : ""}${plural(r.failed.length, "game")} couldn't be copied`;
     sendActions(barButton("Details", () => sendFailures(r.failed)), barButton("Close", closeSendBar));

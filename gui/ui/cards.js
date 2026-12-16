@@ -75,6 +75,7 @@ async function syncDialog() {
             if (settings.deviceArt && settings.boxArt) { try { a = await artFile(g.system, g.title); } catch { a = null; } }
             its.push({ path: g.path, title: g.title, system: g.system, art: a, overwrite: changed.includes(g) });
           }
+          sfx("next");
           const r = await invoke("send_to_device", { items: its, root, folders: f.folders });
           if (r.copied) parts.push(`copied ${plural(r.copied, "game")} (${bytes(r.bytes)})`);
           if (r.failed.length) parts.push(`${r.failed.length} failed: ${r.failed.map((x) => `${x.path}: ${x.message}`).join("; ")}`);

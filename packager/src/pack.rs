@@ -9,7 +9,7 @@ use sha1::{Digest, Sha1};
 use std::fs::File;
 use std::io::{BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
@@ -139,6 +139,10 @@ pub enum Progress {
     Found { rom: String, tracks: usize, has_data: bool },
     /// Something worth telling the user that doesn't stop packing.
     Warning { message: String },
+    /// How far reading and encoding the game has got: `done` of `total` bytes, each audio
+    /// track's counted once as it is read and once as it is encoded, and a disc's data as it
+    /// is unpacked. Arrives as it moves, at most a thousand times a game, from worker threads.
+    Work { done: u64, total: u64 },
     /// One track finished encoding; `done` of `total` are finished.
     Track { number: u16, source_bytes: u64, packed_bytes: u64, codec: String, done: usize, total: usize },
     /// The data file is being compressed: `done` of `total` bytes.
@@ -147,6 +151,41 @@ pub enum Progress {
     Writing,
     /// Reading the new pack back to check it.
     Verifying,
+}
+
+/// Adds up the bytes read and encoded across worker threads, for [`Progress::Work`]: says so
+/// each time another thousandth of the total is done.
+pub(crate) struct Tally<'a> {
+    done: AtomicU64,
+    /// The thousandths said so far: under a lock, so what is said only ever counts up,
+    /// whichever thread gets there first
+    shown: std::sync::Mutex<u64>,
+    total: u64,
+    progress: &'a (dyn Fn(Progress) + Sync),
+}
+
+impl<'a> Tally<'a> {
+    pub(crate) fn new(total: u64, progress: &'a (dyn Fn(Progress) + Sync)) -> Tally<'a> {
+        progress(Progress::Work { done: 0, total });
+        Tally { done: AtomicU64::new(0), shown: std::sync::Mutex::new(0), total, progress }
+    }
+
+    fn step(&self, done: u64) -> u64 {
+        if self.total == 0 { 1000 } else { done * 1000 / self.total }
+    }
+
+    pub(crate) fn add(&self, bytes: u64) {
+        // A data track read twice (kept raw after all) can go past the total
+        let done = (self.done.fetch_add(bytes, Ordering::Relaxed) + bytes).min(self.total);
+        let mut shown = self.shown.lock().unwrap_or_else(|e| e.into_inner());
+        if self.step(done) <= *shown {
+            return;
+        }
+        // The count now, under the lock: never less than one said before
+        let done = self.done.load(Ordering::Relaxed).min(self.total);
+        *shown = self.step(done);
+        (self.progress)(Progress::Work { done, total: self.total });
+    }
 }
 
 /// The error `pack_with` returns when its cancel flag is set. Nothing is left behind.
@@ -209,7 +248,7 @@ pub fn pack(input: &Path, output: &Path, opts: &PackOptions) -> Result<PackRepor
                 eprintln!("Compressing data file ({})...", human(total));
             }
         }
-        Progress::Writing => {}
+        Progress::Work { .. } | Progress::Writing => {}
         Progress::Verifying => eprintln!("Verifying..."),
     };
     pack_with(input, output, opts, &print, &AtomicBool::new(false))
@@ -313,12 +352,17 @@ fn pack_inner(
     let quality = opts.preset.vorbis_quality();
     let total = folder.tracks.len();
     let done = AtomicUsize::new(0);
+    // Each track's file counted as it is read, its audio as it is encoded
+    let sizes = folder.tracks.iter().map(|(_, path)| Ok(std::fs::metadata(path)?.len())).collect::<Result<Vec<u64>>>()?;
+    let tally = Tally::new(sizes.iter().sum::<u64>() * 2, progress);
     let encoded: Vec<EncodedTrack> = folder
         .tracks
         .par_iter()
         .map(|(number, path)| -> Result<EncodedTrack> {
             check(cancel)?;
             let mut track = PcmTrack::read(path)?;
+            let source_len = std::fs::metadata(path)?.len();
+            tally.add(source_len);
             if track.stray_bytes > 0 {
                 progress(Progress::Warning {
                     message: format!(
@@ -339,9 +383,11 @@ fn pack_inner(
                 track.loop_start = 0;
             }
             let file = tracks_dir.0.join(format!("{number}.{}", track_codec.extension()));
-            let len = audio::encode_to_file(&track, track_codec, quality, *number as i32, &file, true)
+            // The track's audio is its file less its header: counted up to the file's size
+            let audio_bytes = track.samples.len() as u64 * 2;
+            let len = audio::encode_to_file(&track, track_codec, quality, *number as i32, &file, true, &|n| tally.add(n))
                 .with_context(|| format!("encoding track {number}"))?;
-            let source_len = std::fs::metadata(path)?.len();
+            tally.add(source_len.saturating_sub(audio_bytes));
             let audio_sha1 = Some(audio_sha1(track.samples.iter().copied()));
             drop(track.samples);
             progress(Progress::Track {

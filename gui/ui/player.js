@@ -37,6 +37,14 @@ async function renameTrack(it) {
   mediaSession();
 }
 
+// Where playing a whole game starts: a PC Engine CD's first track is a
+// spoken warning not to play the disc in a CD player, so play starts after it (it stays in
+// the list, to play when chosen)
+function firstTrack(items) {
+  const i = items.findIndex((it) => !(it.system === "pcecd" && it.number === 1));
+  return i < 0 ? 0 : i;
+}
+
 function trackItem(info, t) {
   return { hive: info.path, number: t.number, title: info.title, system: info.system, seconds: t.seconds, loop: t.loopSeconds ?? null };
 }
@@ -166,7 +174,7 @@ async function openHiveInPlayer(path, fromSystem = false) {
     if (n) toast(`Added ${plural(n, "track")} from ${info.title} to the Main Playlist`, false, 3500);
     if (!player.playing) {
       const main = playlistById(MAIN_ID);
-      play(main.items, main.items.findIndex((x) => sameTrack(x, items[0])), { kind: "playlist", id: MAIN_ID });
+      play(main.items, main.items.findIndex((x) => sameTrack(x, items[firstTrack(items)])), { kind: "playlist", id: MAIN_ID });
     }
   }
   checkHive(path);
@@ -1101,7 +1109,7 @@ function hiveView(info) {
   eb.append(rich(`${SYSTEMS[info.system] ? `((${info.system}))` : "CD"} ((${info.kind === "chd" ? ".chd" : ".hive"}))`));
   titles.append(eb);
   const items = info.tracks.map((t) => trackItem(info, t));
-  titles.append(titleRow(info.title, info.tracks.length ? () => play(items, 0, { kind: "hive", path: info.path }) : null));
+  titles.append(titleRow(info.title, info.tracks.length ? () => play(items, firstTrack(items), { kind: "hive", path: info.path }) : null));
   const tools = el("div", "hive-tools");
   const add = labelButton("Playlist", ADD_LIST_ICON, (b) => playlistMenu(b, items), "Add every track to a playlist");
   add.disabled = !info.tracks.length;
@@ -1940,7 +1948,8 @@ async function playNextGame() {
   if (!next) return;
   const info = await hiveInfo(next);
   if (!info || !info.tracks.length) return;
-  play(info.tracks.map((t) => trackItem(info, t)), 0, { kind: "hive", path: info.path });
+  const items = info.tracks.map((t) => trackItem(info, t));
+  play(items, firstTrack(items), { kind: "hive", path: info.path });
 }
 
 async function togglePlay() {
@@ -1950,7 +1959,8 @@ async function togglePlay() {
     const shown = shownGame();
     if (shown && lib.hives.has(shown)) {
       const info = lib.hives.get(shown);
-      play(info.tracks.map((t) => trackItem(info, t)), 0, { kind: "hive", path: info.path });
+      const items = info.tracks.map((t) => trackItem(info, t));
+      play(items, firstTrack(items), { kind: "hive", path: info.path });
     } else {
       const pl = sel.kind === "playlist" ? playlistById(sel.id) : playlistById(MAIN_ID);
       if (pl && pl.items.length) play(pl.items, 0, { kind: "playlist", id: pl.id });

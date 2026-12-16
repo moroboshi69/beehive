@@ -58,8 +58,17 @@ fn packs_a_sega_cd_game() {
     assert!(matches!(Game::open(&chd).unwrap(), Game::SegaCd(_)));
 
     let out = dir.join("out.hive");
-    let report = pack_with(&chd, &out, &options(Preset::Handheld), &|_| {}, &AtomicBool::new(false)).unwrap();
+    let work = std::sync::Mutex::new(Vec::new());
+    let report = pack_with(&chd, &out, &options(Preset::Handheld), &|p| {
+        if let beehive::pack::Progress::Work { done, total } = p {
+            work.lock().unwrap().push((done, total));
+        }
+    }, &AtomicBool::new(false)).unwrap();
     assert_eq!(report.tracks, 2);
+    // The data track unpacked, then both audio tracks read and encoded: each sector twice
+    let work = work.into_inner().unwrap();
+    assert!(work.windows(2).all(|w| w[0].0 < w[1].0), "work counts up: {work:?}");
+    assert_eq!(work.last(), Some(&((300 + 2 * (52 + 38)) * 2352, (300 + 2 * (52 + 38)) * 2352)), "work reaches the disc's every sector");
 
     let m = beehive::verify::verify(&out).unwrap();
     assert_eq!(m.system, System::Megacd);

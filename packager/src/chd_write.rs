@@ -22,7 +22,7 @@ use rayon::prelude::*;
 use sha1::{Digest, Sha1};
 use std::ffi::CString;
 use std::fs::File;
-use std::io::{BufReader, BufWriter};
+use std::io::BufWriter;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -313,7 +313,7 @@ fn check_chd(
     written_sha1: [u8; 20],
     cancel: &AtomicBool,
 ) -> Result<()> {
-    let open = || -> Result<chd::Chd<BufReader<File>>> { crate::disc::open_chd(path) };
+    let open = || -> Result<crate::disc::ChdFile> { crate::disc::open_chd(path) };
     let mut chd = open()?;
     let header = chd.header();
     let logical = layout.total_frames() * FRAME as u64;

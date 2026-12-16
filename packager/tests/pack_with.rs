@@ -48,6 +48,10 @@ fn reports_every_step_once() {
     });
     assert!(matches!(last_data, Some((d, t)) if d == t && t > 0), "data progress reaches 100%");
     assert!(matches!(events.last(), Some(Progress::Verifying)), "Verifying comes last");
+    let work: Vec<(u64, u64)> = events.iter().filter_map(|e| match e { Progress::Work { done, total } => Some((*done, *total)), _ => None }).collect();
+    assert!(work.windows(2).all(|w| w[0].0 < w[1].0 && w[0].1 == w[1].1), "work counts up: {work:?}");
+    assert!(matches!(work.last(), Some((d, t)) if d == t && *t > 0), "work reaches its total: {work:?}");
+    assert!(work.len() <= 1001, "work said at most a thousand times, and at the start");
     assert!(out.exists());
     assert!(!out.with_extension("hive.partial").exists());
     std::fs::remove_dir_all(&dir).unwrap();

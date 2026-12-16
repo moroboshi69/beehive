@@ -56,6 +56,7 @@ function renderSettings() {
   $("set-theme").value = settings.theme;
   $("set-open-on").value = settings.openOn;
   $("set-watch").checked = !!settings.watchLibrary;
+  $("set-sfx").checked = !!settings.sfx;
   $("set-existing").value = settings.existingFile;
   $("set-notify").checked = !!settings.notifyDone;
   $("set-fade").value = String(settings.fadeSeconds);
@@ -209,6 +210,7 @@ document.querySelectorAll(".set-name b").forEach((b) => { if (/\[\[|\(\(|\{\{/.t
 $("set-theme").addEventListener("change", (e) => { saveSetting("theme", e.target.value); applyTheme(); });
 $("set-open-on").addEventListener("change", (e) => saveSetting("openOn", e.target.value));
 $("set-watch").addEventListener("change", (e) => saveSetting("watchLibrary", e.target.checked));
+$("set-sfx").addEventListener("change", (e) => saveSetting("sfx", e.target.checked));
 $("set-existing").addEventListener("change", (e) => saveSetting("existingFile", e.target.value));
 $("set-notify").addEventListener("change", (e) => saveSetting("notifyDone", e.target.checked));
 $("set-fade").addEventListener("change", (e) => saveSetting("fadeSeconds", Number(e.target.value)));

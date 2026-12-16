@@ -833,7 +833,13 @@ function statusCell(item) {
       const fill = el("div");
       fill.style.width = `${Math.round(item.frac * 100)}%`;
       bar.append(fill);
-      cell.append(bar);
+      // This game's time left, from how fast it has gone (once there's enough to go by)
+      const secs = (Date.now() - item.started) / 1000;
+      const left = item.frac > 0.03 && secs > 3 ? shortTime((secs * (1 - item.frac)) / item.frac) : "";
+      const line = el("div", "mini-line");
+      line.append(bar, el("span", "mini-eta", left));
+      line.title = left ? `About ${left.slice(1)} left for this game` : "";
+      cell.append(line);
       break;
     }
     case "skipped": cell.textContent = "Skipped: file exists"; break;
@@ -1059,7 +1065,9 @@ function fraction(p, hasData, chd) {
   }
   switch (p.kind) {
     case "found": return 0.02;
-    case "track": return 0.02 + (hasData ? 0.68 : 0.88) * (p.done / p.total);
+    // Reading and encoding, as it goes: the bytes read and encoded of all there are (a
+    // finished track's own event is only for the step text)
+    case "work": return 0.02 + (hasData ? 0.68 : 0.88) * (p.total ? p.done / p.total : 1);
     case "data": return 0.7 + 0.25 * (p.total ? p.done / p.total : 1);
     case "writing": return hasData ? 0.7 : 0.92;
     case "verifying": return 0.96;
@@ -1088,6 +1096,14 @@ function runDetail() {
   return `${doneCount} of ${total} games done${now.length ? ` · ${now.join(", ")} in progress` : ""}`;
 }
 
+// A short time left, beside a bar: "~40 s", "~12 min", "~1 h 5 min"
+function shortTime(s) {
+  if (!isFinite(s) || s < 0) return "…";
+  if (s < 60) return `~${Math.max(5, Math.round(s / 5) * 5)} s`;
+  const m = Math.round(s / 60);
+  return m < 60 ? `~${m} min` : `~${Math.floor(m / 60)} h ${m % 60} min`;
+}
+
 // The footer while compressing: which game, how far, and the run's total so far.
 function timeLeft(s) {
   if (s < 60) return "less than a minute left";
@@ -1102,9 +1118,12 @@ function updateRunText() {
   const left = toDo().length;
   const doneCount = run.packed + run.failed + run.skipped;
   const total = doneCount + left + items.length;
-  const frac = items.reduce((s2, i) => s2 + i.frac, 0);
-  $("overall-fill").style.width = `${Math.round(((doneCount + frac) / Math.max(total, 1)) * 100)}%`;
-  const p = (doneCount + frac) / Math.max(total, 1);
+  // How far, by bytes: the games done (compressed or failed: a skipped one took no time and
+  // isn't counted), those compressing as far as each has got, and those still to do
+  const done = run.doneBytes + items.reduce((s2, i) => s2 + i.info.sourceBytes * i.frac, 0);
+  const all = run.doneBytes + items.reduce((s2, i) => s2 + i.info.sourceBytes, 0) + toDo().reduce((s2, i) => s2 + i.info.sourceBytes, 0);
+  const p = all ? done / all : 0;
+  $("overall-fill").style.width = `${Math.round(p * 100)}%`;
   bee.progress(p);
   // Time left, from how fast this run has gone so far (once there's enough to go by).
   const secs = (Date.now() - run.started) / 1000;
@@ -1134,6 +1153,7 @@ T.event.listen("progress", ({ payload }) => {
 // A .hive (or .chd) of this game is already where it would be saved: replace it, keep both, or skip
 // this game (it stays in the queue). Resolves "replace", "both" or "skip".
 function askExists(item, path) {
+  sfx("warn");
   return new Promise((resolve) => {
     openModal((m) => {
       m.append(el("h2", null, "This game is already compressed"));
@@ -1187,6 +1207,7 @@ function askExists(item, path) {
 
 async function packOne(item) {
   item.status = "packing";
+  item.started = Date.now();
   item.frac = 0;
   item.text = "Starting";
   item.cancelled = false;
@@ -1211,6 +1232,7 @@ async function packOne(item) {
     Object.assign(row, { status: "failed", message: String(e) });
     state.run.failed++;
     bee.gameFailed();
+    sfx("warn");
     return;
   }
   while (plan.exists) {
@@ -1274,11 +1296,17 @@ async function packOne(item) {
     state.queue = state.queue.filter((i) => i !== item);
     invoke("remove_game", { id: item.id });
     state.run.packed++;
+    state.run.doneBytes += item.info.sourceBytes;
     bee.gameDone();
+    sfx("gameDone");
     state.run.original += r.originalBytes;
     state.run.packedBytes += r.packedBytes;
     Object.assign(row, { status: "done", output: r.output, originalBytes: r.originalBytes, packedBytes: r.packedBytes, seconds: r.seconds, preset: r.preset, format: r.format });
-    if (item.info.set) await finishSet(item.info.set);
+    // A multi-disc game goes to the card once every disc is made, as its .m3u
+    if (item.info.set) {
+      const made = await finishSet(item.info.set);
+      if (made && state.run.sendTo) thenSend(made.playlist, item.info.set.title, item.info.system, made.bytes);
+    } else if (state.run.sendTo) thenSend(r.output, item.info.name, item.info.system, r.packedBytes);
   } else if (r.status === "cancelled") {
     Object.assign(item, { status: "waiting", frac: 0, text: null, cancelled: true });
     state.run.rows = state.run.rows.filter((x) => x !== row);
@@ -1286,7 +1314,9 @@ async function packOne(item) {
     Object.assign(item, { status: "failed", message: r.message });
     Object.assign(row, { status: "failed", message: r.message });
     state.run.failed++;
+    state.run.doneBytes += item.info.sourceBytes;
     bee.gameFailed();
+    sfx("warn");
   }
 }
 
@@ -1297,7 +1327,7 @@ async function packOne(item) {
 async function finishSet(set) {
   const done = state.history.filter((h) => h.set && h.set.key === set.key && !h.playlist);
   const byDisc = new Map(done.map((h) => [h.set.disc, h]));
-  if (byDisc.size < set.discs) return;
+  if (byDisc.size < set.discs) return null;
   const discs = [...byDisc.keys()].sort((a, b) => a - b).map((n) => byDisc.get(n));
   try {
     const playlist = await invoke("write_playlist", { dest: discs[0].dest, title: set.title, discs: discs.map((h) => h.output), source: set.m3u || null });
@@ -1305,9 +1335,136 @@ async function finishSet(set) {
     save("history", state.history);
     if (set.m3u && settings.trashOriginals) invoke("trash_hives", { paths: [set.m3u] }).catch(() => {});
     toast(`Made ((${baseName(playlist)})) for the ${set.discs} discs of **${set.title}**`, false, 5000);
+    return { playlist, bytes: discs.reduce((n, h) => n + (h.packedBytes || 0), 0) };
   } catch (e) {
     toast(`${set.title}: couldn't write its .m3u (${e})`, true);
+    return null;
   }
+}
+
+// ---------- sessions ----------
+
+// A run with Then send to, kept until all it made is on the card: if Beehive is closed or
+// stops first, the next launch offers to carry on. Saved as "session": the card (by its
+// volume's id), the games made but not yet on it, and whether compressing stopped short.
+let session = saved("session", null);
+function sessionSave() { save("session", session); }
+
+async function sessionBegin(root) {
+  const c = await cardOf(root);
+  session = { card: { id: c ? c.id : null, name: (c && c.volume) || baseName(root), root }, unsent: session && session.card && c && session.card.id === c.id ? session.unsent : [], compressing: true };
+  sessionSave();
+  $("resume-banner").classList.add("hidden");
+}
+function sessionMade(game) {
+  if (!session) return;
+  if (!session.unsent.some((g) => g.path === game.path)) session.unsent.push(game);
+  sessionSave();
+}
+// Games on the card now (copied, or there already): the session is done once nothing is
+// left to make or send
+function sessionSent(paths) {
+  if (!session) return;
+  session.unsent = session.unsent.filter((g) => !paths.includes(g.path));
+  sessionEnd();
+}
+function sessionCompressed(stopped) {
+  if (!session) return;
+  session.compressing = !!stopped;
+  sessionEnd();
+}
+function sessionEnd() {
+  if (session && !session.compressing && !session.unsent.length) session = null;
+  sessionSave();
+}
+
+// The card the session sends to, where it is: its root if that card is plugged in there
+// (or where Beehive last saw it); "other" when a different card is at its root
+async function sessionCard() {
+  const want = session.card;
+  const roots = [want.root, want.id && settings.cards && settings.cards[want.id] ? settings.cards[want.id].root : null].filter(Boolean);
+  let other = false;
+  for (const root of roots) {
+    if (!await invoke("dir_exists", { path: root }).catch(() => false)) continue;
+    const c = await cardOf(root);
+    if (!want.id || (c && c.id === want.id)) return { root };
+    other = true;
+  }
+  return { root: null, other };
+}
+
+// At launch: a session that didn't finish, offered in a banner until carried on or
+// dropped; while its card isn't in, the banner says to put it in
+let sessionWait = null;
+async function sessionLaunch() {
+  if (!session || (!session.unsent.length && !session.compressing)) return;
+  const banner = $("resume-banner");
+  const say = async () => {
+    if (!session || banner.classList.contains("hidden")) { clearInterval(sessionWait); return; }
+    const left = toDo().length;
+    const parts = [];
+    if (session.unsent.length) parts.push(`${plural(session.unsent.length, "game")} made but not yet sent to ${session.card.name}`);
+    if (session.compressing && left) parts.push(`${plural(left, "game")} still to compress`);
+    const at = await sessionCard();
+    const what = `Your last session didn't finish: ${parts.join(", ") || `sending to ${session.card.name}`}.`;
+    $("resume-text").textContent = at.root ? what
+      : at.other ? `${what} The card in is a different one: put in ${session.card.name} to carry on.`
+      : `${what} Put in ${session.card.name} to carry on.`;
+    $("resume-go").disabled = !at.root;
+  };
+  banner.classList.remove("hidden");
+  await say();
+  sessionWait = setInterval(say, 1500);
+}
+
+$("resume-fresh").addEventListener("click", () => {
+  session = null;
+  sessionSave();
+  $("resume-banner").classList.add("hidden");
+});
+$("resume-go").addEventListener("click", async () => {
+  const at = await sessionCard();
+  if (!at.root || !session) return;
+  $("resume-banner").classList.add("hidden");
+  clearInterval(sessionWait);
+  showView("compress");
+  // The card chosen again, its games sent, then the rest compressed and sent as they're made
+  await fillThenSend();
+  const sel = $("then-send");
+  if (![...sel.options].some((o) => o.value === at.root)) sel.append(new Option(session.card.name, at.root));
+  sel.value = at.root;
+  for (const g of session.unsent.slice()) await thenSend(g.path, g.title, g.system, g.size, at.root);
+  if (session.compressing && toDo().length) runQueue(true);
+  else sessionCompressed(false);
+});
+
+// ---------- then send to ----------
+
+// The cards "Then send to" offers: the device folder from Settings and every card Beehive
+// knows, each only while it is plugged in; the one chosen kept while it stays there.
+async function fillThenSend() {
+  const sel = $("then-send");
+  const roots = new Map();
+  if (settings.deviceRoot) roots.set(settings.deviceRoot, baseName(settings.deviceRoot));
+  for (const k of Object.values(settings.cards || {})) if (k.root && !roots.has(k.root)) roots.set(k.root, k.name || baseName(k.root));
+  const there = [];
+  for (const [root, name] of roots) if (await invoke("dir_exists", { path: root }).catch(() => false)) there.push([root, name]);
+  const was = sel.value;
+  sel.replaceChildren(new Option("Don't send", ""), ...there.map(([root, name]) => new Option(name, root)));
+  sel.value = there.some(([root]) => root === was) ? was : "";
+  sel.disabled = !!state.running;
+}
+
+// A game just made, to the card chosen: into the send going on, or a new one. A file of
+// the same name there is copied over only if it differs, as Sync does.
+async function thenSend(path, title, system, size, root = state.run.sendTo) {
+  const f = await foldersFor(root);
+  const item = { path, title, system, art: null, overwrite: false };
+  sessionMade({ path, title, system, size });
+  const [st] = await invoke("device_compare", { items: [item], root, folders: f.folders }).catch(() => ["missing"]);
+  item.overwrite = st === "changed";
+  if (settings.deviceArt && settings.boxArt) { try { item.art = await artFile(system, title); } catch { item.art = null; } }
+  sendMore({ items: [item], sizes: [size], need: size, root, folders: f.folders, withArt: false, auto: true });
 }
 
 // Compresses selected waiting games in queue order until none are left or Stop is
@@ -1321,8 +1478,11 @@ async function runQueue(auto = false) {
   state.summary = null;
   state.run = {
     existsAnswer: settings.existingFile === "ask" ? null : settings.existingFile, askLock: Promise.resolve(), skippedNow: new Set(), planLock: Promise.resolve(), taken: [],
-    packed: 0, original: 0, packedBytes: 0, failed: 0, skipped: 0, rows: [], started: Date.now(),
+    packed: 0, original: 0, packedBytes: 0, failed: 0, skipped: 0, rows: [], started: Date.now(), doneBytes: 0,
+    sendTo: $("then-send").value || null,
   };
+  $("then-send").disabled = true;
+  if (state.run.sendTo) await sessionBegin(state.run.sendTo);
   // Measuring would slow compressing down; and the computer shouldn't sleep meanwhile.
   invoke("cancel_measure");
   invoke("keep_awake", { on: true }).catch(() => {});
@@ -1357,6 +1517,8 @@ async function runQueue(auto = false) {
   if (run.stopped || !run.packed) bee.stop(); else bee.finish();
   run.seconds = (Date.now() - run.started) / 1000;
   state.running = false;
+  $("then-send").disabled = false;
+  if (run.sendTo) sessionCompressed(run.stopped);
   setBusy("compress", false);
   state.cancelling = false;
   if (run.rows.length) {
@@ -1465,6 +1627,10 @@ function showRunSummary(run) {
 
 document.querySelectorAll(".add-games").forEach((b) => b.addEventListener("click", (e) => { e.stopPropagation(); addGamesMenu(); }));
 $("pick-dest").addEventListener("click", pickDest);
+// The cards plugged in, looked for again whenever the menu is about to open
+$("then-send").addEventListener("mousedown", fillThenSend);
+$("then-send").addEventListener("focus", fillThenSend);
+fillThenSend();
 $("dest-defaults").addEventListener("click", useDefaultDests);
 // Right-click on Save to: Show in Finder, and back to the defaults.
 $("pick-dest").addEventListener("contextmenu", (e) => {
@@ -1479,8 +1645,10 @@ $("pick-dest").addEventListener("contextmenu", (e) => {
 $("clear-finished").addEventListener("click", clearFinished);
 $("remove-all").addEventListener("click", removeAll);
 $("pack").addEventListener("click", runQueue);
+$("pack").addEventListener("click", () => sfx("next"));
 $("last-summary").addEventListener("click", () => state.lastRun && showRunSummary(state.lastRun));
 $("cancel").addEventListener("click", async () => {
+  sfx("pause");
   state.cancelling = true;
   renderCompress();
   await invoke("cancel_pack");
@@ -1575,10 +1743,10 @@ function setSideWidth(w, keep = true) {
   });
   // A narrower window squeezes the settings panel first; widening gives it back.
   window.addEventListener("resize", () => setSideWidth(saved("sideWidth", SIDE_DEFAULT), false));
-  viewHooks.compress = () => { setSideWidth(saved("sideWidth", SIDE_DEFAULT), false); renderCompress(); };
+  viewHooks.compress = () => { setSideWidth(saved("sideWidth", SIDE_DEFAULT), false); renderCompress(); fillThenSend(); };
 })();
 
-restoreQueue();
+restoreQueue().then(sessionLaunch);
 lookForLeftovers();
 
 // ---------- watch a folder ----------

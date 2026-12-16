@@ -3,10 +3,7 @@
 //! full check of every hunk against the CHD's own SHA-1.
 
 use anyhow::{anyhow, bail, Context, Result};
-use chd::Chd;
 use sha1::{Digest, Sha1};
-use std::fs::File;
-use std::io::BufReader;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -55,7 +52,7 @@ pub struct ChdDisc {
     pub data_sha1: Option<String>,
 }
 
-pub fn open(path: &Path) -> Result<Chd<BufReader<File>>> {
+pub fn open(path: &Path) -> Result<crate::disc::ChdFile> {
     crate::disc::open_chd(path)
 }
 
@@ -155,7 +152,7 @@ fn codec_name(c: chd::header::CodecType) -> String {
 
 /// One CD audio track of a CHD, read a hunk at a time.
 pub struct ChdAudioStream {
-    chd: Chd<BufReader<File>>,
+    chd: crate::disc::ChdFile,
     hunk: Vec<u8>,
     compressed: Vec<u8>,
     loaded: Option<u32>,

@@ -20,7 +20,7 @@ use crate::cdsector;
 use crate::disc::{self, TrackKind, FRAMES_PER_SECTOR};
 use crate::manifest::*;
 use crate::msu::{audio_sha1, PcmTrack};
-use crate::pack::{check, PackOptions, PackReport, Progress, TrackDir, VerifyFailed};
+use crate::pack::{check, PackOptions, PackReport, Progress, Tally, TrackDir, VerifyFailed};
 use crate::seekable;
 use anyhow::{bail, Context, Result};
 use disc::IMAGE_EXTENSIONS;
@@ -32,6 +32,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
+
+/// A CD sector's bytes, raw: what [`Tally`] counts each sector read or encoded as.
+const SECTOR: u64 = 2352;
 
 /// File extensions of Mega Drive cartridge ROMs that MSU-MD games come as.
 pub const ROM_EXTENSIONS: [&str; 2] = ["md", "gen"];
@@ -368,7 +371,7 @@ const SYNC: [u8; 12] = [0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
 
 /// Writes the data track's sectors to `file` and returns how they're stored. A raw track
 /// is trimmed to 2048-byte user data when `trim` is set and every sector is Mode 1.
-fn write_data_track(game: &DiscGame, track: &disc::CdTrack, file: &Path, trim: bool) -> Result<(u32, u8, String)> {
+fn write_data_track(game: &DiscGame, track: &disc::CdTrack, file: &Path, trim: bool, tally: &Tally) -> Result<(u32, u8, String)> {
     let TrackKind::Data { sector_size, mode } = track.kind else { unreachable!("data_track is data") };
     let trim = trim && sector_size == 2352 && mode == 1;
     let mut hash = Sha1::new();
@@ -376,6 +379,7 @@ fn write_data_track(game: &DiscGame, track: &disc::CdTrack, file: &Path, trim: b
     let mut reader = disc::DiscReader::open(&game.toc)?;
     let mut not_mode1 = false;
     disc::read_data_track(&mut reader, track, |sector| {
+        tally.add(SECTOR);
         let bytes = if trim {
             if sector[..12] != SYNC || sector[15] != 1 {
                 not_mode1 = true;
@@ -394,7 +398,7 @@ fn write_data_track(game: &DiscGame, track: &disc::CdTrack, file: &Path, trim: b
     drop(out);
     if not_mode1 {
         // Some sector isn't plain Mode 1: keep the whole raw track.
-        return write_data_track(game, track, file, false);
+        return write_data_track(game, track, file, false, tally);
     }
     Ok((if trim { 2048 } else { sector_size }, mode, hex::encode(hash.finalize())))
 }
@@ -466,7 +470,7 @@ struct PceData {
 /// on) to `file`, back to back: when `trim`, 2048-byte user data, with any sector that
 /// doesn't rebuild exactly from it kept whole as an exception (up to [`MAX_EXCEPTIONS`]);
 /// else raw 2352-byte sectors. A disc with a Mode 2 data track is never trimmed.
-fn write_all_data(game: &DiscGame, pregaps: &[u64], file: &Path, trim: bool) -> Result<PceData> {
+fn write_all_data(game: &DiscGame, pregaps: &[u64], file: &Path, trim: bool, tally: &Tally) -> Result<PceData> {
     let mode2 = game.toc.tracks.iter().any(|t| matches!(t.kind, TrackKind::Data { mode: 2, .. }));
     let trim = trim && !mode2;
     let mut hash = Sha1::new();
@@ -481,6 +485,7 @@ fn write_all_data(game: &DiscGame, pregaps: &[u64], file: &Path, trim: bool) -> 
         };
         let mut inexact = false;
         let result = disc::read_raw_sectors(&mut reader, t, t.start - pregap, |lba, sector| {
+            tally.add(SECTOR);
             let built;
             let raw: &[u8] = if sector_size == 2048 {
                 built = cdsector::mode1(lba, &sector[..2048]);
@@ -507,7 +512,7 @@ fn write_all_data(game: &DiscGame, pregaps: &[u64], file: &Path, trim: bool) -> 
         });
         if inexact {
             drop(out);
-            return write_all_data(game, pregaps, file, false);
+            return write_all_data(game, pregaps, file, false, tally);
         }
         result?;
         sectors += t.sectors() + pregap;
@@ -570,6 +575,16 @@ fn pack_inner(
 
     let tracks_dir = TrackDir::create(output)?;
 
+    // How far reading and encoding has got, each sector counted as a CD sector's bytes: the
+    // data as it is unpacked, the audio once as it is read and once as it is encoded
+    let data_sectors: u64 = if any_track {
+        game.toc.tracks.iter().filter(|t| t.kind != TrackKind::Audio).map(|t| t.sectors() + pregap_of(t)).sum()
+    } else {
+        game.toc.data_track().map_or(0, |t| t.sectors())
+    };
+    let audio_sectors: u64 = audio_tracks.iter().map(|t| t.sectors() + pregap_of(t)).sum();
+    let tally = Tally::new((data_sectors + 2 * audio_sectors) * SECTOR, progress);
+
     // Data track, if the disc has one, straight into a file. Sega CD data is compressed
     // later, while the pack is written.
     let data_file = tracks_dir.0.join("data.bin");
@@ -578,7 +593,7 @@ fn pack_inner(
     let disc_data = match game.toc.data_track() {
         _ if any_track => {
             check(cancel)?;
-            let d = write_all_data(game, &pregaps, &data_file, true)?;
+            let d = write_all_data(game, &pregaps, &data_file, true, &tally)?;
             let exceptions = (!d.exceptions.is_empty()).then(|| Exceptions {
                 path: "disc/exceptions.bin".into(),
                 sectors: d.exceptions.clone(),
@@ -598,7 +613,7 @@ fn pack_inner(
         None => None,
         Some(track) => {
             check(cancel)?;
-            let (sector_size, mode, sha1) = write_data_track(game, track, &data_file, compress)?;
+            let (sector_size, mode, sha1) = write_data_track(game, track, &data_file, compress, &tally)?;
             Some(DiscData {
                 path: if compress { "disc/data.zst".into() } else { "disc/data.bin".into() },
                 codec: if compress { DataCodec::ZstdSeekable } else { DataCodec::Raw },
@@ -621,12 +636,12 @@ fn pack_inner(
             check(cancel)?;
             let mut reader = disc::DiscReader::open(&game.toc)?;
             let pregap = pregap_of(t);
-            let samples = disc::read_audio_from(&mut reader, t, t.start - pregap)?;
+            let samples = disc::read_audio_counted(&mut reader, t, t.start - pregap, &|| tally.add(SECTOR))?;
             let number = u16::from(t.number);
             let track = PcmTrack { loop_start: 0, samples, stray_bytes: 0 };
             let sha = audio_sha1(track.samples.iter().copied());
             let file = tracks_dir.0.join(format!("{number}.{}", codec.extension()));
-            let len = audio::encode_to_file(&track, codec, quality, i32::from(number), &file, false)
+            let len = audio::encode_to_file(&track, codec, quality, i32::from(number), &file, false, &|n| tally.add(n))
                 .with_context(|| format!("encoding track {number}"))?;
             progress(Progress::Track {
                 number,

@@ -17,13 +17,17 @@ pub fn encode_to_file(
     serial: i32,
     path: &Path,
     loop_tags: bool,
+    encoded: &dyn Fn(u64),
 ) -> Result<u64> {
     let file = File::create(path).with_context(|| format!("can't create {}", path.display()))?;
     let mut out = BufWriter::new(file);
     match codec {
-        AudioCodec::Pcm => out.write_all(&track.to_pcm_file())?,
-        AudioCodec::Flac => encode_flac(track, &mut out, loop_tags)?,
-        AudioCodec::Vorbis => out.write_all(&encode_vorbis(track, vorbis_quality, serial, loop_tags)?)?,
+        AudioCodec::Pcm => {
+            out.write_all(&track.to_pcm_file())?;
+            encoded(track.samples.len() as u64 * 2);
+        }
+        AudioCodec::Flac => encode_flac(track, &mut out, loop_tags, encoded)?,
+        AudioCodec::Vorbis => out.write_all(&encode_vorbis(track, vorbis_quality, serial, loop_tags, encoded)?)?,
     }
     let file = out.into_inner().map_err(|e| e.into_error())?;
     Ok(file.metadata()?.len())
@@ -35,10 +39,10 @@ pub fn encode(track: &PcmTrack, codec: AudioCodec, vorbis_quality: f32, serial: 
         AudioCodec::Pcm => Ok(track.to_pcm_file()),
         AudioCodec::Flac => {
             let mut out = Cursor::new(Vec::new());
-            encode_flac(track, &mut out, true)?;
+            encode_flac(track, &mut out, true, &|_| {})?;
             Ok(out.into_inner())
         }
-        AudioCodec::Vorbis => encode_vorbis(track, vorbis_quality, serial, true),
+        AudioCodec::Vorbis => encode_vorbis(track, vorbis_quality, serial, true, &|_| {}),
     }
 }
 
@@ -48,7 +52,7 @@ pub fn encode(track: &PcmTrack, codec: AudioCodec, vorbis_quality: f32, serial: 
 /// is written last, over space kept for it at the start.
 ///
 /// Layout: "fLaC", STREAMINFO block, VORBIS_COMMENT block (the loop tags), audio frames.
-fn encode_flac<W: Write + Seek>(track: &PcmTrack, out: &mut W, loop_tags: bool) -> Result<()> {
+fn encode_flac<W: Write + Seek>(track: &PcmTrack, out: &mut W, loop_tags: bool, encoded: &dyn Fn(u64)) -> Result<()> {
     use flacenc::component::{BitRepr, StreamInfo};
     use flacenc::error::Verify;
     use flacenc::source::{Context, Fill, FrameBuf};
@@ -78,6 +82,7 @@ fn encode_flac<W: Write + Seek>(track: &PcmTrack, out: &mut W, loop_tags: bool) 
         let number = context.current_frame_number().expect("a frame was just added");
         let frame = flacenc::encode_fixed_size_frame(&config, &framebuf, number, &info)
             .map_err(|e| anyhow!("FLAC encode failed: {e:?}"))?;
+        encoded(chunk.len() as u64 * 2);
         info.update_frame_info(&frame);
         sink.clear();
         frame.write(&mut sink).map_err(|e| anyhow!("FLAC write failed: {e:?}"))?;
@@ -137,7 +142,7 @@ fn flac_tag_block(track: &PcmTrack, loop_tags: bool) -> Vec<u8> {
     block
 }
 
-fn encode_vorbis(track: &PcmTrack, quality: f32, serial: i32, loop_tags: bool) -> Result<Vec<u8>> {
+fn encode_vorbis(track: &PcmTrack, quality: f32, serial: i32, loop_tags: bool, encoded: &dyn Fn(u64)) -> Result<Vec<u8>> {
     use vorbis_rs::{VorbisBitrateManagementStrategy, VorbisEncoderBuilder};
 
     let mut builder = VorbisEncoderBuilder::new_with_serial(
@@ -166,6 +171,7 @@ fn encode_vorbis(track: &PcmTrack, quality: f32, serial: i32, loop_tags: bool) -
             right.push(frame[1] as f32 / 32768.0);
         }
         encoder.encode_audio_block([&left[..], &right[..]])?;
+        encoded(chunk.len() as u64 * 2);
     }
     Ok(encoder.finish()?)
 }

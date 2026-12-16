@@ -24,6 +24,7 @@ const save = (key, value) => localStorage.setItem(`beehive.${key}`, JSON.stringi
 
 // Settings, kept between launches.
 const settings = {
+  sfx: saved("sfx", true),
   dest: saved("dest", null),
   destChosen: saved("destChosen", false),
   systemDest: saved("systemDest", {}), // system id → folder
@@ -548,3 +549,28 @@ async function chooseFolder(title, from) {
   const d = await T.dialog.open({ directory: true, title, defaultPath: from || undefined });
   return d || null;
 }
+
+// ---------- sounds ----------
+
+// One of sfx.js's sounds, unless Sounds is off in Settings. WebKit lets audio start only
+// in something the person did (a click, a key, a box ticked): the sounds' own audio is
+// made, or woken, in the first such sound; one wanted while it can't start (a game done
+// before anything was clicked) is left out, not saved up to play late.
+let sfxCtx = null;
+function sfx(name) {
+  if (!settings.sfx) return;
+  const now = !navigator.userActivation || navigator.userActivation.isActive;
+  if (!sfxCtx) {
+    if (!now) return;
+    sfxCtx = new AudioContext();
+  }
+  if (sfxCtx.state !== "running") {
+    if (!now) return;
+    sfxCtx.resume();
+  }
+  Sfx.play(sfxCtx, sfxCtx.destination, name);
+}
+// A box or a choice: a tick, on its click. Not on "change": the queue's boxes redraw the
+// list in their own click handler, and a box no longer on the page gets no "change". Caught
+// on the way down, before any handler: a label's click and Space come as the box's.
+document.addEventListener("click", (e) => { if (e.target.matches("input[type=checkbox], input[type=radio]")) sfx("tick"); }, true);

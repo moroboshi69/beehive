@@ -461,6 +461,9 @@ button.plus:hover { background: var(--accent-strong); border-color: var(--accent
 .status.skipped { color: var(--muted); }
 .mini { height: 4px; border-radius: 2px; background: var(--line); overflow: hidden; margin-top: 3px; }
 .mini > div { height: 100%; width: 0; background: var(--accent); transition: width .2s; }
+/* A game's bar with its time left beside it */
+.mini-line { display: grid; grid-template-columns: minmax(0, 1fr) 4.6em; column-gap: 8px; align-items: center; }
+.mini-eta { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; text-align: right; margin-top: 3px; }
 .game-error { grid-column: 3 / -1; color: var(--bad); font-size: 12px; white-space: normal; -webkit-user-select: text; user-select: text; }
 
 .problems { margin-top: 8px; color: var(--warn); font-size: 12px; }
@@ -502,6 +505,10 @@ button.plus:hover { background: var(--accent-strong); border-color: var(--accent
 }
 .footer-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
 #footer-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Then send to: the copy to the card, under the compressing bar */
+.footer-send { display: flex; flex-direction: column; gap: 4px; }
+#footer-send-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 12px; }
+.dest-foot #then-send { max-width: 340px; }
 .meter { height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; }
 .meter-fill { height: 100%; width: 0; background: var(--accent); transition: width .25s; }
 
