@@ -9,7 +9,8 @@ emulation-only forks of four libretro cores:
   **Sega CD** games (a CD image alone), played by
   [Genesis Plus GX Beehive](https://github.com/moroboshi69/genesis-plus-gx-beehive).
 - **PC Engine CD** games (a CD image alone), played by
-  [Beetle PCE Fast Beehive](https://github.com/moroboshi69/beetle-pce-fast-beehive).
+  [Beetle PCE Fast Beehive](https://github.com/moroboshi69/beetle-pce-fast-beehive) or
+  [Beetle SuperGrafx Beehive](https://github.com/moroboshi69/beetle-supergrafx-beehive).
 - **Saturn** games (a CD image alone), played by
   [YabaSanshiro Beehive](https://github.com/moroboshi69/yabasanshiro-beehive).
 
@@ -147,9 +148,9 @@ whole beside it. The CD audio becomes Ogg Vorbis, as for Sega CD games (no Lossl
 PCE Fast has no FLAC decoder). A pack is usually a fifth of the `.chd`: Gate of Thunder goes
 from 320 MB to 50 MB.
 
-The Beetle PCE Fast Beehive core plays a pack like the `.chd`, with the same BIOS
-(`syscard3.pce`) in RetroArch's system folder: it rebuilds every sector, pregap and
-sub-channel exactly as it reads them from the `.chd`. Multi-disc games work with an `.m3u`
+The Beetle PCE Fast Beehive and Beetle SuperGrafx Beehive cores play a pack like the
+`.chd`, with the same BIOS (`syscard3.pce`) in RetroArch's system folder: they rebuild every
+sector, pregap and sub-channel exactly as they read them from the `.chd`. Multi-disc games work with an `.m3u`
 list of packs.
 
 ## Saturn
@@ -370,4 +371,5 @@ keeps its original licence, which also covers the Beehive changes in it:
 | [snes9x-beehive](https://github.com/moroboshi69/snes9x-beehive) | Snes9x | Snes9x licence: free for non-commercial use |
 | [genesis-plus-gx-beehive](https://github.com/moroboshi69/genesis-plus-gx-beehive) | Genesis Plus GX | Genesis Plus GX licence: free for non-commercial use |
 | [beetle-pce-fast-beehive](https://github.com/moroboshi69/beetle-pce-fast-beehive) | Beetle PCE Fast (Mednafen) | GNU GPL version 2 |
+| [beetle-supergrafx-beehive](https://github.com/moroboshi69/beetle-supergrafx-beehive) | Beetle SuperGrafx (Mednafen) | GNU GPL version 2 |
 | [yabasanshiro-beehive](https://github.com/moroboshi69/yabasanshiro-beehive) | YabaSanshiro (libretro/yabause) | GNU GPL version 2 or later |
