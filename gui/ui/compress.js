@@ -1345,7 +1345,7 @@ async function finishSet(set) {
 // ---------- sessions ----------
 
 // A run with Then send to, kept until all it made is on the card: if Beehive is closed or
-// stops first, the next launch offers to carry on. Saved as "session": the card (by its
+// stops first, the next launch offers to continue. Saved as "session": the card (by its
 // volume's id), the games made but not yet on it, and whether compressing stopped short.
 let session = saved("session", null);
 function sessionSave() { save("session", session); }
@@ -1408,8 +1408,8 @@ async function sessionLaunch() {
     const at = await sessionCard();
     const what = `Your last session didn't finish: ${parts.join(", ") || `sending to ${session.card.name}`}.`;
     $("resume-text").textContent = at.root ? what
-      : at.other ? `${what} The card in is a different one: put in ${session.card.name} to carry on.`
-      : `${what} Put in ${session.card.name} to carry on.`;
+      : at.other ? `${what} The card in is a different one: insert ${session.card.name} to continue.`
+      : `${what} Insert ${session.card.name} to continue.`;
     $("resume-go").disabled = !at.root;
   };
   banner.classList.remove("hidden");

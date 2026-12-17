@@ -1293,7 +1293,7 @@ function sendDialog(games) {
     if (games.length > 1) {
       const head = el("div", "send-head");
       head.append(el("span", "dest-label", "Games"));
-      const fresh = el("button", "link small", "Untick the games already on the card");
+      const fresh = el("button", "link small", "Deselect the games already on the card");
       fresh.addEventListener("click", async () => {
         if (!root) return;
         const f = await foldersFor(root);
@@ -1600,7 +1600,7 @@ async function startSend(job) {
     sendScene.stop("removed");
     sfx("warn");
     text.className = "bad";
-    text.textContent = `${parts.length ? `${parts.join(" · ")} · ` : ""}The card was removed, so ${plural(rest.length, "game")} weren't copied. Put it back to carry on.`;
+    text.textContent = `${parts.length ? `${parts.join(" · ")} · ` : ""}The card was removed, so ${plural(rest.length, "game")} weren't copied. Insert it again to continue.`;
     sendActions(barButton("Close", closeSendBar));
     const wait = setInterval(async () => {
       if ($("send-bar").classList.contains("hidden") || sendJob.running) { clearInterval(wait); return; }

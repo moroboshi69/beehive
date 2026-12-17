@@ -2313,7 +2313,7 @@ const SHORTCUTS = [
   ["⌘← / ⌘→", "Previous or next track"],
   ["⌘[ / ⌘]", "Previous or next game"],
   ["↑ / ↓, Return", "Move through a list, and play (or open) what's there"],
-  ["Click, ⌘-click, Shift-click", "Choose one, add or remove one, choose a run (games, tracks, and ticks in Compress)"],
+  ["Click, ⌘-click, Shift-click", "Choose one, add or remove one, choose a run (games, tracks, and checkboxes in Compress)"],
   ["⌘A / Esc", "Choose everything shown / let go"],
   ["Delete", "Remove the chosen tracks from a playlist"],
   ["Double-click", "Play a track (a click chooses it; a click in the sidebar shows what's clicked)"],

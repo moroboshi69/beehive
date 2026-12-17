@@ -27,7 +27,7 @@ function renderSettings() {
     };
     if (own) save.append(pathChip(own, pick, [{ label: "Use the default folder", action: useDefault }]));
     else {
-      // No folder of its own: the default's label, greyed; a click gives it its own.
+      // No folder of its own: the default's label, grayed; a click gives it its own.
       const c = pathChip(settings.dest, pick);
       c.classList.add("inherited");
       c.title = `Same as the default folder${settings.dest ? ` (${pathText(settings.dest)})` : ""}\nClick to choose a folder for ${SYSTEMS[sys]} games`;
